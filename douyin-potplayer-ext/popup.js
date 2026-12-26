@@ -1,6 +1,7 @@
 const DEFAULT_SETTINGS = { autoPause: true, syncSeek: true };
 
 const playCurrentBtn = document.getElementById('playCurrentBtn');
+const openPanelBtn = document.getElementById('openPanelBtn');
 const optAutoPause = document.getElementById('optAutoPause');
 const optSyncSeek = document.getElementById('optSyncSeek');
 const clearBtn = document.getElementById('clearBtn');
@@ -82,6 +83,12 @@ async function init() {
   });
   optSyncSeek.addEventListener('change', () => {
     chrome.storage.local.set({ syncSeek: optSyncSeek.checked });
+  });
+
+  openPanelBtn.addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: 'OPEN_DANMAKU_PANEL' }, () => {
+      window.close();
+    });
   });
 
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });

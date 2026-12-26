@@ -5,7 +5,9 @@
   window.__dy2potMainLoaded = true;
 
   const MAX_AWEME_CACHE = 300;
+  const MAX_DANMAKU_VIDEOS = 100;
   const awemeMap = new Map(); // aweme_id -> { id, desc, author, url, urls }
+  const danmakuMap = new Map(); // aweme_id -> Map<key, { text, offset_time, color, mode }>
 
   function normalizeHttpUrl(raw) {
     if (typeof raw !== 'string') return '';
@@ -121,9 +123,89 @@
     }
   }
 
+  function parseColorInt(raw) {
+    if (typeof raw === 'number' && raw > 0 && raw <= 16777215) return raw;
+    if (typeof raw === 'string') {
+      const m = raw.trim().match(/^#?([0-9a-fA-F]{6})$/);
+      if (m) return parseInt(m[1], 16);
+    }
+    return 16777215;
+  }
+
+  function extractItemIdFromUrl(url) {
+    if (typeof url !== 'string') return '';
+    try {
+      const u = new URL(url, location.origin);
+      const id = u.searchParams.get('item_id') || u.searchParams.get('aweme_id') || '';
+      if (/^\d{10,}$/.test(id)) return id;
+    } catch {}
+    const m = url.match(/(?:item_id|aweme_id)=(\d{10,})/);
+    return m ? m[1] : '';
+  }
+
+  function saveDanmakuResponse(json, reqUrl) {
+    if (!json || typeof json !== 'object') return;
+    const list = json.danmaku_list || json.data?.danmaku_list;
+    if (!Array.isArray(list) || list.length === 0) return;
+
+    const fallbackId = extractItemIdFromUrl(reqUrl);
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const text = String(item.text || '').trim();
+      if (!text) continue;
+      const itemId = String(item.item_id || item.aweme_id || fallbackId || '').trim();
+      if (!itemId) continue;
+
+      const offsetTime = Number(item.offset_time ?? item.offsetTime ?? 0);
+      if (!Number.isFinite(offsetTime) || offsetTime < 0) continue;
+
+      let color = 16777215;
+      if (item.extra) {
+        try {
+          const ex = typeof item.extra === 'string' ? JSON.parse(item.extra) : item.extra;
+          if (ex && (ex.color || ex.font_color)) {
+            color = parseColorInt(ex.color || ex.font_color);
+          }
+        } catch {}
+      }
+
+      let bucket = danmakuMap.get(itemId);
+      if (!bucket) {
+        bucket = new Map();
+        danmakuMap.set(itemId, bucket);
+        while (danmakuMap.size > MAX_DANMAKU_VIDEOS) {
+          const oldest = danmakuMap.keys().next().value;
+          danmakuMap.delete(oldest);
+        }
+      }
+      const dedupKey = item.danmaku_id ? String(item.danmaku_id) : `${Math.round(offsetTime)}_${text}`;
+      bucket.set(dedupKey, {
+        text,
+        offset_time: Math.round(offsetTime),
+        color,
+        mode: 1
+      });
+    }
+  }
+
+  function getDanmakuForAweme(awemeId) {
+    if (!awemeId || !danmakuMap.has(awemeId)) return [];
+    const arr = Array.from(danmakuMap.get(awemeId).values());
+    arr.sort((a, b) => a.offset_time - b.offset_time);
+    return arr;
+  }
+
   function shouldInspectApiUrl(url) {
     if (typeof url !== 'string') return false;
-    return /\/aweme\/v\d+\/web\/|\/web\/(feed|detail|post|search|favorite|aweme)/i.test(url);
+    return /\/aweme\/v\d+\/web\/|\/web\/(feed|detail|post|search|favorite|aweme)|\/danmaku\//i.test(url);
+  }
+
+  function handleObservedJson(json, reqUrl) {
+    if (!json || typeof json !== 'object') return;
+    if (/\/danmaku\//i.test(reqUrl) || Array.isArray(json.danmaku_list) || Array.isArray(json.data?.danmaku_list)) {
+      saveDanmakuResponse(json, reqUrl);
+    }
+    scanJsonForAwemes(json);
   }
 
   // Passive fetch observer
@@ -139,7 +221,7 @@
               if (!resp || !resp.ok) return;
               const ct = resp.headers?.get('content-type') || '';
               if (!ct.includes('json')) return;
-              resp.clone().json().then(scanJsonForAwemes).catch(() => {});
+              resp.clone().json().then((j) => handleObservedJson(j, reqUrl)).catch(() => {});
             } catch {}
           }).catch(() => {});
         }
@@ -157,12 +239,13 @@
   };
   XMLHttpRequest.prototype.send = function (...args) {
     if (shouldInspectApiUrl(this.__dy2potUrl)) {
+      const reqUrl = this.__dy2potUrl;
       this.addEventListener('load', function () {
         try {
           if (this.responseType && this.responseType !== '' && this.responseType !== 'text') return;
           if (this.responseText && this.responseText.length < 5_000_000) {
             const json = JSON.parse(this.responseText);
-            scanJsonForAwemes(json);
+            handleObservedJson(json, reqUrl);
           }
         } catch {}
       });
@@ -289,6 +372,11 @@
         result.title = cached.desc;
       }
     }
+
+    // 5. Attach passively captured Douyin danmaku + dimensions
+    result.danmaku = getDanmakuForAweme(result.awemeId);
+    result.videoWidth = Number(videoEl.videoWidth || 0);
+    result.videoHeight = Number(videoEl.videoHeight || 0);
 
     return result;
   }

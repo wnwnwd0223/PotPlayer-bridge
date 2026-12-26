@@ -4,6 +4,12 @@ BiliBridge/
 cat-catch/
 URLProtocol/
 
+# 弹幕服务运行缓存与个人配置
+danmaku-hub/cache/
+danmaku-hub/config.json
+danmaku-hub/__pycache__/
+danmaku-hub/vendor/__pycache__/
+
 # 临时与系统文件
 *.tmp
 *.log

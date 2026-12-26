@@ -121,4 +121,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ ok: true });
     return;
   }
+
+  if (msg.type === 'PLAY_VIA_HUB') {
+    fetch('http://127.0.0.1:17864/api/douyin/play', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(msg.payload || {})
+    })
+      .then((r) => r.json())
+      .then((data) => sendResponse({ usedHub: true, ...data }))
+      .catch((err) => sendResponse({ ok: false, usedHub: false, error: String(err?.message || err) }));
+    return true;
+  }
+
+  if (msg.type === 'OPEN_DANMAKU_PANEL') {
+    const panelUrl = 'http://127.0.0.1:17864/';
+    chrome.tabs.query({ url: 'http://127.0.0.1:17864/*' }, (tabs) => {
+      if (tabs && tabs.length > 0) {
+        chrome.tabs.update(tabs[0].id, { active: true });
+        if (tabs[0].windowId != null) chrome.windows.update(tabs[0].windowId, { focused: true });
+      } else {
+        chrome.tabs.create({ url: panelUrl });
+      }
+      sendResponse({ ok: true });
+    });
+    return true;
+  }
 });

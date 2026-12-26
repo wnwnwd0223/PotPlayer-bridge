@@ -8,7 +8,7 @@
     syncSeek: true
   };
 
-  let btnEl = null;
+  let barEl = null;
   let toastEl = null;
   let toastTimer = null;
 
@@ -160,21 +160,45 @@
     return '';
   }
 
+  function playViaHub(payload) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: 'PLAY_VIA_HUB', payload }, (resp) => {
+          if (chrome.runtime.lastError || !resp) {
+            resolve({ ok: false, usedHub: false });
+            return;
+          }
+          resolve(resp);
+        });
+      } catch {
+        resolve({ ok: false, usedHub: false });
+      }
+    });
+  }
+
   async function triggerPlay(explicitUrl = '') {
     const settings = await getSettings();
     const videoEl = findActiveVideo();
 
     let finalUrl = explicitUrl;
     let title = '';
+    let awemeId = '';
+    let danmaku = [];
+    let videoWidth = videoEl ? Number(videoEl.videoWidth || 0) : 0;
+    let videoHeight = videoEl ? Number(videoEl.videoHeight || 0) : 0;
     let source = explicitUrl ? 'manual' : '';
 
-    if (!finalUrl) {
-      const mainInfo = await queryMainWorld(videoEl);
-      if (mainInfo && mainInfo.url) {
+    const mainInfo = await queryMainWorld(videoEl);
+    if (mainInfo) {
+      if (!finalUrl && mainInfo.url) {
         finalUrl = mainInfo.url;
-        title = mainInfo.title || '';
         source = mainInfo.source || 'page';
       }
+      if (mainInfo.title) title = mainInfo.title;
+      if (mainInfo.awemeId) awemeId = mainInfo.awemeId;
+      if (Array.isArray(mainInfo.danmaku)) danmaku = mainInfo.danmaku;
+      if (mainInfo.videoWidth) videoWidth = mainInfo.videoWidth;
+      if (mainInfo.videoHeight) videoHeight = mainInfo.videoHeight;
     }
 
     if (!finalUrl) {
@@ -193,7 +217,6 @@
     let seekStr = '';
     if (videoEl) {
       if (settings.syncSeek && Number.isFinite(videoEl.currentTime) && videoEl.currentTime > 1.5) {
-        // Avoid seeking to the very end if near finish
         if (!Number.isFinite(videoEl.duration) || videoEl.duration - videoEl.currentTime > 2) {
           seekStr = formatSeek(videoEl.currentTime);
         }
@@ -207,35 +230,78 @@
 
     if (!title) title = guessPageTitle();
 
+    // Prefer local Unified Danmaku Hub (generates ASS danmaku via danmaku2ass + launches PotPlayer directly)
+    const hubRes = await playViaHub({
+      url: finalUrl,
+      awemeId,
+      title,
+      seekStr,
+      videoWidth,
+      videoHeight,
+      danmaku
+    });
+
+    if (hubRes && hubRes.usedHub && hubRes.ok) {
+      const seekNote = seekStr ? ` · 进度 ${seekStr}` : '';
+      let dmNote = '';
+      if (!hubRes.danmakuEnabled) {
+        dmNote = '（弹幕已关）';
+      } else if (hubRes.keptCount > 0) {
+        dmNote = `（含 ${hubRes.keptCount} 条弹幕 · Alt+D 开关）`;
+      } else {
+        dmNote = '（本视频暂无弹幕）';
+      }
+      showToast(`已发送到 PotPlayer${seekNote}${dmNote}`);
+      return { ok: true, source, url: finalUrl, usedHub: true, keptCount: hubRes.keptCount };
+    }
+
+    // Fallback to potplayer: custom protocol if Danmaku Hub isn't running
     launchPotPlayer(finalUrl, { seekStr, title });
     const seekNote = seekStr ? `（进度 ${seekStr}）` : '';
-    showToast(`已发送到 PotPlayer${seekNote}`);
-    return { ok: true, source, url: finalUrl };
+    showToast(`已通过协议发送到 PotPlayer${seekNote}（未启动弹幕服务）`);
+    return { ok: true, source, url: finalUrl, usedHub: false };
   }
 
   function ensureButton() {
     if (!document.body) return;
     const hasVideo = !!findActiveVideo();
     if (!hasVideo) {
-      if (btnEl) btnEl.style.display = 'none';
+      if (barEl) barEl.style.display = 'none';
       return;
     }
 
-    if (!btnEl) {
-      btnEl = document.createElement('button');
-      btnEl.id = 'dy2pot-btn';
-      btnEl.type = 'button';
-      btnEl.title = '用本地 PotPlayer 播放当前视频（快捷键 Alt + P）';
-      btnEl.innerHTML =
+    if (!barEl) {
+      barEl = document.createElement('div');
+      barEl.id = 'dy2pot-bar';
+
+      const playBtn = document.createElement('button');
+      playBtn.id = 'dy2pot-btn';
+      playBtn.type = 'button';
+      playBtn.title = '用本地 PotPlayer 播放当前视频并加载弹幕（快捷键 Alt + P）';
+      playBtn.innerHTML =
         '<span class="dy2pot-icon">▶</span><span class="dy2pot-label">PotPlayer</span>';
-      btnEl.addEventListener('click', (e) => {
+      playBtn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
         triggerPlay();
       });
-      document.documentElement.appendChild(btnEl);
+
+      const panelBtn = document.createElement('button');
+      panelBtn.id = 'dy2pot-panel-btn';
+      panelBtn.type = 'button';
+      panelBtn.title = '打开统一弹幕控制面板（管理 B站 + 抖音弹幕与 Alt+D 快捷键）';
+      panelBtn.textContent = '弹幕';
+      panelBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        chrome.runtime.sendMessage({ type: 'OPEN_DANMAKU_PANEL' });
+      });
+
+      barEl.appendChild(playBtn);
+      barEl.appendChild(panelBtn);
+      document.documentElement.appendChild(barEl);
     }
-    btnEl.style.display = 'inline-flex';
+    barEl.style.display = 'inline-flex';
   }
 
   // Keyboard shortcut: Alt + P

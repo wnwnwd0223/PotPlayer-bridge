@@ -1,0 +1,590 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>统一弹幕控制面板 · B站 & 抖音 → PotPlayer</title>
+  <style>
+    :root {
+      --bg: #0f111a;
+      --card: #181c2a;
+      --card-border: rgba(255, 255, 255, 0.09);
+      --text: #eef1fa;
+      --muted: #9aa3bd;
+      --bili: #fb7299;
+      --dy: #25f4ee;
+      --dy-pink: #fe2c55;
+      --ok: #38d39f;
+      --warn: #f6b93b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: radial-gradient(circle at top right, #1b2138, var(--bg) 55%);
+      color: var(--text);
+      font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+      min-height: 100vh;
+      padding: 28px 18px 48px;
+    }
+    .wrap { max-width: 920px; margin: 0 auto; }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    h1 { font-size: 22px; font-weight: 700; letter-spacing: 0.2px; }
+    .subtitle { font-size: 13px; color: var(--muted); margin-top: 4px; }
+    .pills { display: flex; flex-wrap: wrap; gap: 8px; }
+    .pill {
+      font-size: 12px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--card-border);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #666; }
+    .dot.ok { background: var(--ok); box-shadow: 0 0 8px rgba(56, 211, 159, 0.6); }
+    .dot.warn { background: var(--warn); }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      padding: 20px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+    }
+    .card.full { grid-column: 1 / -1; }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+    .card-title { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .tag {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .tag.bili { background: rgba(251, 114, 153, 0.16); color: var(--bili); }
+    .tag.dy { background: rgba(37, 244, 238, 0.14); color: var(--dy); }
+    .tag.hk { background: rgba(56, 211, 159, 0.15); color: var(--ok); }
+
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 10px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    }
+    .row:last-child { border-bottom: none; }
+    .label-title { font-size: 13.5px; color: var(--text); }
+    .label-desc { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+    /* Toggle switch */
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 46px;
+      height: 25px;
+      flex-shrink: 0;
+    }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute;
+      inset: 0;
+      background: #333a52;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: 0.2s;
+    }
+    .slider:before {
+      content: "";
+      position: absolute;
+      width: 19px;
+      height: 19px;
+      left: 3px;
+      top: 3px;
+      background: #fff;
+      border-radius: 50%;
+      transition: 0.2s;
+    }
+    .switch input:checked + .slider { background: var(--ok); }
+    .switch.bili input:checked + .slider { background: var(--bili); }
+    .switch input:checked + .slider:before { transform: translateX(21px); }
+
+    .btn-group { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      padding: 6px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--card-border);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--text);
+      font-size: 12.5px;
+      cursor: pointer;
+      transition: 0.15s;
+    }
+    .chip:hover { background: rgba(255, 255, 255, 0.12); }
+    .chip.active.bili { background: var(--bili); border-color: var(--bili); color: #fff; font-weight: 700; }
+    .chip.active.dy { background: rgba(37, 244, 238, 0.2); border-color: var(--dy); color: var(--dy); font-weight: 700; }
+
+    select, input[type="range"], textarea {
+      background: #10131e;
+      color: var(--text);
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      font-family: inherit;
+      font-size: 13px;
+    }
+    select { padding: 6px 10px; }
+    input[type="range"] { width: 150px; accent-color: var(--dy); }
+    textarea {
+      width: 100%;
+      min-height: 76px;
+      padding: 8px 10px;
+      margin-top: 8px;
+      resize: vertical;
+      line-height: 1.5;
+    }
+    .range-wrap { display: flex; align-items: center; gap: 8px; }
+    .val-badge { min-width: 44px; text-align: right; font-size: 12.5px; color: var(--dy); font-weight: 600; }
+
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+    .btn {
+      padding: 9px 15px;
+      border-radius: 10px;
+      border: 1px solid var(--card-border);
+      background: rgba(255, 255, 255, 0.08);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s;
+    }
+    .btn:hover { background: rgba(255, 255, 255, 0.15); }
+    .btn.primary { background: linear-gradient(135deg, #fe2c55, #e01e49); border: none; }
+    .btn.primary:hover { opacity: 0.92; }
+    .btn.cyan { background: rgba(37, 244, 238, 0.16); border-color: rgba(37, 244, 238, 0.45); color: var(--dy); }
+
+    .note-box {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.04);
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+    .note-box b { color: var(--text); }
+    .toast {
+      position: fixed;
+      bottom: 22px;
+      right: 22px;
+      padding: 10px 16px;
+      border-radius: 10px;
+      background: #20263a;
+      border: 1px solid rgba(56, 211, 159, 0.5);
+      color: #fff;
+      font-size: 13px;
+      opacity: 0;
+      transform: translateY(8px);
+      transition: 0.2s;
+      pointer-events: none;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.err { border-color: rgba(254, 44, 85, 0.7); color: #ffd4dc; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div>
+        <h1>统一弹幕控制面板</h1>
+        <div class="subtitle">一站式管理 B站（BiliBridge 独立层）+ 抖音（ASS 字幕轨）弹幕，不动 PotPlayer / 补帧配置</div>
+      </div>
+      <div class="pills">
+        <span class="pill"><span id="dotBili" class="dot"></span><span id="txtBili">BiliBridge 检查中</span></span>
+        <span class="pill"><span id="dotPot" class="dot"></span><span id="txtPot">PotPlayer 检查中</span></span>
+        <span class="pill"><span id="dotHk" class="dot"></span><span id="txtHk">快捷键检查中</span></span>
+      </div>
+    </div>
+
+    <div class="grid">
+      <!-- 全局快捷键卡片 -->
+      <div class="card full">
+        <div class="card-head">
+          <div class="card-title">⌨️ 全局弹幕开关快捷键 <span class="tag hk">全屏看片随时按</span></div>
+          <button id="btnTestHotkey" class="btn cyan">立即切换一次当前弹幕</button>
+        </div>
+        <div class="row">
+          <div>
+            <div class="label-title">一键开关弹幕快捷键</div>
+            <div class="label-desc">看 B站时自动切换 BiliBridge 弹幕；看抖音时自动切换 PotPlayer 字幕显示（PotPlayer 原生也支持 Alt + H）</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <select id="hotkeySelect">
+              <option value="Alt+D">Alt + D（推荐）</option>
+              <option value="Ctrl+Alt+D">Ctrl + Alt + D</option>
+              <option value="Alt+B">Alt + B</option>
+              <option value="F8">F8</option>
+              <option value="F9">F9</option>
+            </select>
+            <button id="btnSaveHotkey" class="btn">应用快捷键</button>
+          </div>
+        </div>
+        <div id="hotkeyStatus" class="note-box">等待状态同步...</div>
+      </div>
+
+      <!-- B站弹幕卡片 -->
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">📺 B站弹幕 <span class="tag bili">BiliBridge 实时联动</span></div>
+        </div>
+
+        <div class="row">
+          <div>
+            <div class="label-title">显示 B站弹幕</div>
+            <div class="label-desc">与右下角 BiliBridge 托盘同步，播放中秒生效</div>
+          </div>
+          <label class="switch bili">
+            <input id="biliEnabled" type="checkbox" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="row">
+          <div>
+            <div class="label-title">弹幕不透明度</div>
+            <div class="label-desc">拖动或点快捷档位实时调整</div>
+          </div>
+          <div class="range-wrap">
+            <input id="biliOpacityRange" type="range" min="20" max="100" step="5" value="100" />
+            <span id="biliOpacityVal" class="val-badge">100%</span>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="label-title">快捷档位</div>
+          <div id="biliOpacityChips" class="btn-group">
+            <button class="chip" data-op="20">20%</button>
+            <button class="chip" data-op="40">40%</button>
+            <button class="chip" data-op="60">60%</button>
+            <button class="chip" data-op="80">80%</button>
+            <button class="chip" data-op="100">100%</button>
+          </div>
+        </div>
+
+        <div id="biliNote" class="note-box">
+          正在连接 BiliBridge (127.0.0.1:17863)...
+        </div>
+      </div>
+
+      <!-- 抖音弹幕卡片 -->
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">🎵 抖音弹幕 <span class="tag dy">路线 A · 开源 danmaku2ass</span></div>
+        </div>
+
+        <div class="row">
+          <div>
+            <div class="label-title">自动加载抖音弹幕</div>
+            <div class="label-desc">点网页「▶ PotPlayer」时自动生成 .ass 弹幕轨随视频打开</div>
+          </div>
+          <label class="switch">
+            <input id="dyEnabled" type="checkbox" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="row">
+          <div>
+            <div class="label-title">不透明度</div>
+          </div>
+          <div class="range-wrap">
+            <input id="dyOpacity" type="range" min="20" max="100" step="5" value="85" />
+            <span id="dyOpacityVal" class="val-badge">85%</span>
+          </div>
+        </div>
+
+        <div class="row">
+          <div>
+            <div class="label-title">弹幕字号</div>
+          </div>
+          <div class="range-wrap">
+            <input id="dyFontSize" type="range" min="22" max="60" step="2" value="36" />
+            <span id="dyFontSizeVal" class="val-badge">36</span>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="label-title">字体</div>
+          <select id="dyFontFace">
+            <option value="Microsoft YaHei">微软雅黑 (Microsoft YaHei)</option>
+            <option value="SimHei">黑体 (SimHei)</option>
+            <option value="Microsoft JhengHei">微軟正黑體</option>
+            <option value="sans-serif">系统默认无衬线</option>
+          </select>
+        </div>
+
+        <div class="row">
+          <div class="label-title">显示区域</div>
+          <div id="dyAreaChips" class="btn-group">
+            <button class="chip" data-area="0.25">1/4 屏</button>
+            <button class="chip" data-area="0.5">半屏</button>
+            <button class="chip" data-area="0.75">3/4 屏</button>
+            <button class="chip" data-area="1">全屏</button>
+          </div>
+        </div>
+
+        <div class="row">
+          <div>
+            <div class="label-title">滚动时长（越小越快）</div>
+          </div>
+          <div class="range-wrap">
+            <input id="dyDuration" type="range" min="4" max="14" step="1" value="8" />
+            <span id="dyDurationVal" class="val-badge">8 秒</span>
+          </div>
+        </div>
+
+        <div style="padding-top:10px;">
+          <div class="label-title">屏蔽词（每行一个关键词）</div>
+          <textarea id="dyBlockKeywords" placeholder="例如：&#10;剧透&#10;广告"></textarea>
+        </div>
+
+        <div class="actions">
+          <button id="btnSaveDy" class="btn primary">保存抖音弹幕设置</button>
+          <button id="btnReloadDy" class="btn cyan">按新样式重载当前视频弹幕</button>
+          <button id="btnPotToggleSub" class="btn">切换 PotPlayer 字幕显示</button>
+        </div>
+
+        <div id="dyNote" class="note-box">尚未播放抖音视频。在抖音网页点「▶ PotPlayer」后这里会显示本次抓到的弹幕条数。</div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let toastTimer = null;
+    let currentDyArea = 0.5;
+
+    function showToast(msg, isErr = false) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.classList.toggle('err', isErr);
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+    }
+
+    async function api(path, body = null) {
+      const opt = body ? {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      } : { method: 'GET' };
+      const res = await fetch(path, opt);
+      return res.json();
+    }
+
+    function updateBiliChips(op) {
+      $('biliOpacityRange').value = op;
+      $('biliOpacityVal').textContent = op + '%';
+      document.querySelectorAll('#biliOpacityChips .chip').forEach((c) => {
+        c.classList.toggle('active', Number(c.dataset.op) === op);
+        c.classList.toggle('bili', Number(c.dataset.op) === op);
+      });
+    }
+
+    function updateDyAreaChips(area) {
+      currentDyArea = Number(area);
+      document.querySelectorAll('#dyAreaChips .chip').forEach((c) => {
+        const match = Math.abs(Number(c.dataset.area) - currentDyArea) < 0.05;
+        c.classList.toggle('active', match);
+        c.classList.toggle('dy', match);
+      });
+    }
+
+    function applyState(st, isInitial = false) {
+      const bili = st.bilibridge || {};
+      $('dotBili').className = 'dot ' + (bili.connected ? 'ok' : 'warn');
+      $('txtBili').textContent = bili.connected
+        ? (bili.overlayActive ? 'BiliBridge 播放中' : 'BiliBridge 已连接')
+        : 'BiliBridge 未连接';
+
+      $('dotPot').className = 'dot ' + (st.potplayerRunning ? 'ok' : '');
+      $('txtPot').textContent = st.potplayerRunning ? 'PotPlayer 运行中' : 'PotPlayer 未运行';
+
+      $('dotHk').className = 'dot ' + (st.hotkeyRegistered ? 'ok' : 'warn');
+      $('txtHk').textContent = st.hotkeyRegistered
+        ? `全局快捷键 ${st.config.hotkey} 已就绪`
+        : (st.hotkeyError || '快捷键未注册');
+
+      const hkLines = [];
+      hkLines.push(`当前全局快捷键：<b>${st.config.hotkey}</b>（${st.hotkeyRegistered ? '已生效，PotPlayer 全屏也能直接按' : st.hotkeyError}）`);
+      if (st.lastHotkeyEvent) {
+        hkLines.push(`最近一次触发（${st.lastHotkeyEvent.time}）：<b>${st.lastHotkeyEvent.message}</b>`);
+      }
+      $('hotkeyStatus').innerHTML = hkLines.join('<br/>');
+
+      $('biliEnabled').disabled = !bili.connected;
+      $('biliOpacityRange').disabled = !bili.connected;
+      if (bili.connected) {
+        $('biliEnabled').checked = !!bili.enabled;
+        updateBiliChips(bili.opacity);
+        $('biliNote').innerHTML = `已连接 <b>${bili.version || 'BiliBridge'}</b> · 当前状态：<b>${bili.enabled ? '开启' : '关闭'}</b>，不透明度 <b>${bili.opacity}%</b>${bili.overlayActive ? '（正在叠加弹幕）' : ''}`;
+      } else {
+        $('biliNote').textContent = bili.error || '请双击 Start_BiliBridge_And_Check.bat 启动 BiliBridge';
+      }
+
+      if (isInitial && st.config) {
+        $('hotkeySelect').value = st.config.hotkey || 'Alt+D';
+        const dy = st.config.douyin || {};
+        $('dyEnabled').checked = dy.enabled !== false;
+        $('dyOpacity').value = dy.opacity ?? 85;
+        $('dyOpacityVal').textContent = (dy.opacity ?? 85) + '%';
+        $('dyFontSize').value = dy.fontSize ?? 36;
+        $('dyFontSizeVal').textContent = dy.fontSize ?? 36;
+        $('dyFontFace').value = dy.fontFace || 'Microsoft YaHei';
+        updateDyAreaChips(dy.areaRatio ?? 0.5);
+        $('dyDuration').value = dy.durationMarquee ?? 8;
+        $('dyDurationVal').textContent = (dy.durationMarquee ?? 8) + ' 秒';
+        $('dyBlockKeywords').value = (dy.blockKeywords || []).join('\n');
+      }
+
+      if (st.lastDouyin) {
+        const ld = st.lastDouyin;
+        $('dyNote').innerHTML = `最近一次抖音播放（${ld.time}）：<b>${ld.title || ld.awemeId || '抖音视频'}</b><br/>抓到原始弹幕 <b>${ld.rawCount}</b> 条，生成 ASS 有效弹幕 <b>${ld.keptCount}</b> 条。`;
+      }
+    }
+
+    async function refresh(isInitial = false) {
+      try {
+        const st = await api('/api/state');
+        if (st.ok) applyState(st, isInitial);
+      } catch {}
+    }
+
+    // B站实时控制
+    $('biliEnabled').addEventListener('change', async () => {
+      const res = await api('/api/bilibridge/danmaku', { enabled: $('biliEnabled').checked });
+      if (res.ok) {
+        showToast('B站弹幕已' + (res.bilibridge.enabled ? '开启' : '关闭'));
+        refresh(false);
+      } else {
+        showToast(res.bilibridge?.error || 'BiliBridge 未连接', true);
+      }
+    });
+
+    $('biliOpacityRange').addEventListener('input', () => {
+      $('biliOpacityVal').textContent = $('biliOpacityRange').value + '%';
+    });
+    $('biliOpacityRange').addEventListener('change', async () => {
+      const op = Number($('biliOpacityRange').value);
+      const res = await api('/api/bilibridge/danmaku', { opacity: op });
+      if (res.ok) {
+        updateBiliChips(res.bilibridge.opacity);
+        showToast(`B站弹幕不透明度已调为 ${res.bilibridge.opacity}%`);
+      } else {
+        showToast(res.bilibridge?.error || '设置失败', true);
+      }
+    });
+
+    document.querySelectorAll('#biliOpacityChips .chip').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const op = Number(btn.dataset.op);
+        const res = await api('/api/bilibridge/danmaku', { opacity: op });
+        if (res.ok) {
+          updateBiliChips(res.bilibridge.opacity);
+          showToast(`B站弹幕不透明度已设为 ${res.bilibridge.opacity}%`);
+        } else {
+          showToast(res.bilibridge?.error || 'BiliBridge 未连接', true);
+        }
+      });
+    });
+
+    // 快捷键控制
+    $('btnSaveHotkey').addEventListener('click', async () => {
+      const hk = $('hotkeySelect').value;
+      const res = await api('/api/config', { hotkey: hk });
+      if (res.ok && res.hotkeyRegistered) {
+        showToast(`全局快捷键已切换为 ${hk}`);
+      } else {
+        showToast(res.hotkeyError || '快捷键设置失败', true);
+      }
+      refresh(false);
+    });
+
+    $('btnTestHotkey').addEventListener('click', async () => {
+      const res = await api('/api/hotkey/test', {});
+      if (res.ok && res.event) {
+        showToast(res.event.message);
+      }
+      refresh(false);
+    });
+
+    // 抖音设置控制
+    $('dyOpacity').addEventListener('input', () => $('dyOpacityVal').textContent = $('dyOpacity').value + '%');
+    $('dyFontSize').addEventListener('input', () => $('dyFontSizeVal').textContent = $('dyFontSize').value);
+    $('dyDuration').addEventListener('input', () => $('dyDurationVal').textContent = $('dyDuration').value + ' 秒');
+    document.querySelectorAll('#dyAreaChips .chip').forEach((btn) => {
+      btn.addEventListener('click', () => updateDyAreaChips(btn.dataset.area));
+    });
+
+    function collectDyConfig() {
+      const keywords = $('dyBlockKeywords').value
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return {
+        enabled: $('dyEnabled').checked,
+        opacity: Number($('dyOpacity').value),
+        fontSize: Number($('dyFontSize').value),
+        fontFace: $('dyFontFace').value,
+        areaRatio: currentDyArea,
+        durationMarquee: Number($('dyDuration').value),
+        blockKeywords: keywords
+      };
+    }
+
+    $('btnSaveDy').addEventListener('click', async () => {
+      const res = await api('/api/config', { douyin: collectDyConfig() });
+      if (res.ok) showToast('抖音弹幕样式已保存');
+      else showToast('保存失败', true);
+    });
+
+    $('btnReloadDy').addEventListener('click', async () => {
+      await api('/api/config', { douyin: collectDyConfig() });
+      const res = await api('/api/douyin/reload', {});
+      if (res.ok) {
+        showToast(`已重载当前抖音弹幕（${res.keptCount} 条）`);
+        refresh(false);
+      } else {
+        showToast(res.error || '重载失败', true);
+      }
+    });
+
+    $('btnPotToggleSub').addEventListener('click', async () => {
+      const res = await api('/api/potplayer/toggle-sub', {});
+      if (res.ok) showToast('已发送字幕开关指令给 PotPlayer');
+      else showToast(res.error || 'PotPlayer 未运行', true);
+    });
+
+    refresh(true);
+    setInterval(() => refresh(false), 3000);
+  </script>
+</body>
+</html>

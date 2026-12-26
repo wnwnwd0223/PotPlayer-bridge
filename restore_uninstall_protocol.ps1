@@ -2,7 +2,14 @@
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 $ErrorActionPreference = 'Continue'
 
-Write-Host '正在清理 potplayer: 自定义协议与 BiliBridge 可选专辑文件...' -ForegroundColor Yellow
+Write-Host '正在停止统一弹幕服务并清理 potplayer: 自定义协议...' -ForegroundColor Yellow
+
+try {
+    Invoke-RestMethod -Uri 'http://127.0.0.1:17864/api/shutdown' -Method Post -TimeoutSec 2 | Out-Null
+    Write-Host '[已停止] 统一弹幕控制服务 (127.0.0.1:17864)' -ForegroundColor Green
+} catch {
+    Write-Host '[跳过] 统一弹幕控制服务未在运行' -ForegroundColor Gray
+}
 
 $protoKey = 'HKCU:\Software\Classes\potplayer'
 if (Test-Path -LiteralPath $protoKey) {

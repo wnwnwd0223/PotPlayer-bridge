@@ -1,0 +1,650 @@
+#!/usr/bin/env python3
+"""
+Unified Danmaku Hub (127.0.0.1:17864)
+- Controls BiliBridge live danmaku (127.0.0.1:17863/<key>/danmaku)
+- Converts Douyin web danmaku to ASS via open-source m13253/danmaku2ass and launches PotPlayer with /sub=
+- Registers Windows global hotkey (default: Alt+D) to toggle danmaku while watching in PotPlayer
+- Zero modifications to PotPlayer settings, LAV, DmitriRender, or madVR
+"""
+
+import ctypes
+from ctypes import wintypes
+import http.server
+import io
+import json
+import os
+import re
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from xml.sax.saxutils import escape as xml_escape
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+VENDOR_DIR = os.path.join(BASE_DIR, "vendor")
+CACHE_DIR = os.path.join(BASE_DIR, "cache")
+CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+PANEL_PATH = os.path.join(BASE_DIR, "panel.html")
+
+POTPLAYER_EXE = r"E:\Moive\PotPlayer(new)\PotPlayer\PotPlayerMini64.exe"
+BILIBRIDGE_SETTINGS = os.path.join(
+    os.environ.get("LOCALAPPDATA", ""), "BiliBridge", "settings.json"
+)
+BILIBRIDGE_ADDR = "127.0.0.1:17863"
+HUB_HOST = "127.0.0.1"
+HUB_PORT = 17864
+
+os.makedirs(CACHE_DIR, exist_ok=True)
+if VENDOR_DIR not in sys.path:
+    sys.path.insert(0, VENDOR_DIR)
+
+import danmaku2ass  # noqa: E402
+
+user32 = ctypes.windll.user32
+kernel32 = ctypes.windll.kernel32
+
+WM_COMMAND = 0x0111
+WM_HOTKEY = 0x0312
+WM_APP_RELOAD_HOTKEY = 0x8001
+WM_QUIT = 0x0012
+POT_CMD_TOGGLE_SUBTITLE = 10126
+
+MOD_ALT = 0x0001
+MOD_CONTROL = 0x0002
+MOD_SHIFT = 0x0004
+MOD_WIN = 0x0008
+MOD_NOREPEAT = 0x4000
+
+HOTKEY_ID = 0x2468
+
+DEFAULT_CONFIG = {
+    "hotkey": "Alt+D",
+    "douyin": {
+        "enabled": True,
+        "opacity": 85,
+        "fontFace": "Microsoft YaHei",
+        "fontSize": 36,
+        "areaRatio": 0.5,
+        "durationMarquee": 8.0,
+        "blockKeywords": [],
+    },
+}
+
+VK_MAP = {
+    **{chr(c): c for c in range(ord("A"), ord("Z") + 1)},
+    **{str(d): ord(str(d)) for d in range(0, 10)},
+    **{f"F{i}": 0x70 + (i - 1) for i in range(1, 13)},
+}
+
+
+def parse_hotkey(spec: str):
+    """Parse strings like 'Alt+D', 'Ctrl+Alt+D', 'F8' into (modifiers, vk)."""
+    if not spec or not isinstance(spec, str):
+        return (MOD_ALT | MOD_NOREPEAT, ord("D"))
+    parts = [p.strip().upper() for p in spec.split("+") if p.strip()]
+    mods = MOD_NOREPEAT
+    vk = 0
+    for p in parts:
+        if p == "ALT":
+            mods |= MOD_ALT
+        elif p in ("CTRL", "CONTROL"):
+            mods |= MOD_CONTROL
+        elif p == "SHIFT":
+            mods |= MOD_SHIFT
+        elif p == "WIN":
+            mods |= MOD_WIN
+        elif p in VK_MAP:
+            vk = VK_MAP[p]
+    if vk == 0:
+        return (MOD_ALT | MOD_NOREPEAT, ord("D"))
+    return (mods, vk)
+
+
+def load_config():
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            if isinstance(saved.get("hotkey"), str) and saved["hotkey"].strip():
+                cfg["hotkey"] = saved["hotkey"].strip()
+            if isinstance(saved.get("douyin"), dict):
+                for k, v in saved["douyin"].items():
+                    if k in cfg["douyin"]:
+                        cfg["douyin"][k] = v
+        except Exception:
+            pass
+    return cfg
+
+
+def save_config(cfg):
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, CONFIG_PATH)
+
+
+def read_bilibridge_key():
+    if not os.path.exists(BILIBRIDGE_SETTINGS):
+        return ""
+    try:
+        with open(BILIBRIDGE_SETTINGS, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return str(data.get("key") or "").strip()
+    except Exception:
+        return ""
+
+
+def call_bilibridge(payload=None, timeout=1.2):
+    key = read_bilibridge_key()
+    if not key:
+        return {"connected": False, "error": "未找到 BiliBridge 配置（请先运行一次 BiliBridge）"}
+    url = f"http://{BILIBRIDGE_ADDR}/{key}/danmaku"
+    data = None
+    headers = {}
+    method = "GET"
+    if payload is not None:
+        method = "POST"
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            return {
+                "connected": True,
+                "enabled": bool(body.get("enabled", True)),
+                "opacity": int(body.get("opacity", 100)),
+                "overlayActive": bool(body.get("overlayActive", False)),
+                "version": str(body.get("version", "")),
+            }
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return {
+                "connected": False,
+                "error": "运行中的 BiliBridge 为旧版（请重启 BiliBridge 以启用弹幕联动接口）",
+            }
+        return {"connected": False, "error": f"HTTP {e.code}"}
+    except Exception:
+        return {"connected": False, "error": "BiliBridge 未运行"}
+
+
+def find_potplayer_hwnd():
+    for cls in ("PotPlayer64", "PotPlayer"):
+        hwnd = user32.FindWindowW(cls, None)
+        if hwnd:
+            return int(hwnd)
+    return 0
+
+
+def toggle_potplayer_subtitles():
+    hwnd = find_potplayer_hwnd()
+    if not hwnd:
+        return {"ok": False, "error": "PotPlayer 未运行"}
+    user32.PostMessageW(hwnd, WM_COMMAND, POT_CMD_TOGGLE_SUBTITLE, 0)
+    return {"ok": True, "hwnd": hwnd}
+
+
+def build_bilibili_xml_from_douyin(danmaku_list, block_keywords):
+    keywords = [k.strip().lower() for k in (block_keywords or []) if str(k).strip()]
+    lines = ['<?xml version="1.0" encoding="UTF-8"?><i>']
+    kept = 0
+    for item in danmaku_list or []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").replace("\r", " ").replace("\n", " ").strip()
+        if not text:
+            continue
+        low = text.lower()
+        if any(kw in low for kw in keywords):
+            continue
+        offset_ms = item.get("offset_time", item.get("offsetTime", 0))
+        try:
+            t_sec = max(0.0, float(offset_ms) / 1000.0)
+        except Exception:
+            t_sec = 0.0
+        mode = int(item.get("mode", 1) or 1)
+        if mode not in (1, 4, 5):
+            mode = 1
+        color = int(item.get("color", 16777215) or 16777215)
+        if color <= 0 or color > 16777215:
+            color = 16777215
+        lines.append(
+            f'<d p="{t_sec:.3f},{mode},25,{color},0,0,0,0">{xml_escape(text)}</d>'
+        )
+        kept += 1
+    lines.append("</i>")
+    return "".join(lines), kept
+
+
+def prune_cache(max_files=30):
+    try:
+        entries = [
+            os.path.join(CACHE_DIR, name)
+            for name in os.listdir(CACHE_DIR)
+            if name.endswith(".ass")
+        ]
+        if len(entries) <= max_files:
+            return
+        entries.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+        for old in entries[max_files:]:
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def generate_douyin_ass(aweme_id, danmaku_list, video_width, video_height, douyin_cfg):
+    xml_str, kept = build_bilibili_xml_from_douyin(
+        danmaku_list, douyin_cfg.get("blockKeywords", [])
+    )
+    if kept == 0:
+        return "", 0
+
+    vw = int(video_width or 0)
+    vh = int(video_height or 0)
+    # Use clean 1080p virtual canvas matching orientation so font size stays consistent
+    if vw > 0 and vh > 0 and vh > vw:
+        stage_w, stage_h = 1080, 1920
+    else:
+        stage_w, stage_h = 1920, 1080
+
+    area_ratio = float(douyin_cfg.get("areaRatio", 0.5))
+    area_ratio = max(0.2, min(1.0, area_ratio))
+    reserve_blank = int(stage_h * (1.0 - area_ratio))
+
+    opacity_pct = float(douyin_cfg.get("opacity", 85))
+    opacity_pct = max(20.0, min(100.0, opacity_pct))
+    text_opacity = opacity_pct / 100.0
+
+    font_face = str(douyin_cfg.get("fontFace") or "Microsoft YaHei").strip()
+    font_size = float(douyin_cfg.get("fontSize", 36))
+    font_size = max(18.0, min(72.0, font_size))
+
+    duration_marquee = float(douyin_cfg.get("durationMarquee", 8.0))
+    duration_marquee = max(3.0, min(16.0, duration_marquee))
+
+    safe_id = re.sub(r"[^0-9A-Za-z_-]", "", str(aweme_id or "")) or str(int(time.time()))
+    out_path = os.path.join(CACHE_DIR, f"douyin_{safe_id}.ass")
+
+    danmaku2ass.Danmaku2ASS(
+        [io.StringIO(xml_str)],
+        "Bilibili",
+        out_path,
+        stage_w,
+        stage_h,
+        reserve_blank=reserve_blank,
+        font_face=font_face,
+        font_size=font_size,
+        text_opacity=text_opacity,
+        duration_marquee=duration_marquee,
+        duration_still=5.0,
+        is_reduce_comments=True,
+    )
+    prune_cache()
+    return out_path, kept
+
+
+def launch_potplayer(url, referer="https://www.douyin.com/", seek_str="", title="", sub_path=""):
+    if not os.path.exists(POTPLAYER_EXE):
+        raise FileNotFoundError(f"找不到 PotPlayer: {POTPLAYER_EXE}")
+    args = [POTPLAYER_EXE, url, f"/referer={referer}"]
+    if seek_str:
+        args.append(f"/seek={seek_str}")
+    if title:
+        clean_title = re.sub(r'[\r\n\t"]+', " ", str(title)).strip()[:60]
+        if clean_title:
+            args.append(f"/title={clean_title}")
+    if sub_path and os.path.exists(sub_path):
+        args.append(f"/sub={sub_path}")
+    args.append("/current")
+    subprocess.Popen(args, cwd=os.path.dirname(POTPLAYER_EXE))
+
+
+class HubState:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.config = load_config()
+        self.last_douyin = None
+        self.last_hotkey_event = None
+        self.hotkey_registered = False
+        self.hotkey_error = ""
+        self.hotkey_thread_id = 0
+        self.httpd = None
+
+    def handle_global_hotkey(self):
+        bili = call_bilibridge(timeout=0.5)
+        now = time.strftime("%H:%M:%S")
+        if bili.get("connected") and bili.get("overlayActive"):
+            res = call_bilibridge({"toggle": True}, timeout=0.8)
+            state_txt = "已开启" if res.get("enabled") else "已关闭"
+            event = {"time": now, "target": "bilibili", "message": f"B站弹幕{state_txt}"}
+        elif find_potplayer_hwnd():
+            toggle_potplayer_subtitles()
+            event = {"time": now, "target": "potplayer", "message": "已切换抖音/PotPlayer 字幕弹幕显示"}
+        elif bili.get("connected"):
+            res = call_bilibridge({"toggle": True}, timeout=0.8)
+            state_txt = "已开启" if res.get("enabled") else "已关闭"
+            event = {"time": now, "target": "bilibili", "message": f"B站默认弹幕{state_txt}"}
+        else:
+            event = {"time": now, "target": "none", "message": "PotPlayer 与 BiliBridge 均未运行"}
+        with self.lock:
+            self.last_hotkey_event = event
+        return event
+
+
+STATE = HubState()
+
+
+def hotkey_loop():
+    tid = kernel32.GetCurrentThreadId()
+    STATE.hotkey_thread_id = tid
+
+    # Force message queue creation
+    msg = wintypes.MSG()
+    user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+
+    def register_current():
+        user32.UnregisterHotKey(None, HOTKEY_ID)
+        with STATE.lock:
+            spec = STATE.config.get("hotkey", "Alt+D")
+        mods, vk = parse_hotkey(spec)
+        ok = bool(user32.RegisterHotKey(None, HOTKEY_ID, mods, vk))
+        with STATE.lock:
+            STATE.hotkey_registered = ok
+            STATE.hotkey_error = "" if ok else f"快捷键 {spec} 注册失败（可能被其他程序占用）"
+
+    register_current()
+
+    while True:
+        ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+        if ret <= 0:
+            break
+        if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID:
+            threading.Thread(target=STATE.handle_global_hotkey, daemon=True).start()
+        elif msg.message == WM_APP_RELOAD_HOTKEY:
+            register_current()
+
+    user32.UnregisterHotKey(None, HOTKEY_ID)
+
+
+class ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class HubHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        return
+
+    def send_json(self, obj, status=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json_body(self):
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0 or length > 8 * 1024 * 1024:
+            return {}
+        raw = self.rfile.read(length)
+        return json.loads(raw.decode("utf-8"))
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path in ("/", "/index.html"):
+            try:
+                with open(PANEL_PATH, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except OSError:
+                self.send_json({"ok": False, "error": "panel.html missing"}, 500)
+            return
+
+        if path == "/api/state":
+            bili = call_bilibridge(timeout=0.8)
+            with STATE.lock:
+                cfg = json.loads(json.dumps(STATE.config))
+                last_dy = None
+                if STATE.last_douyin:
+                    last_dy = {
+                        "awemeId": STATE.last_douyin.get("awemeId", ""),
+                        "title": STATE.last_douyin.get("title", ""),
+                        "rawCount": len(STATE.last_douyin.get("danmaku") or []),
+                        "keptCount": STATE.last_douyin.get("keptCount", 0),
+                        "assPath": STATE.last_douyin.get("assPath", ""),
+                        "time": STATE.last_douyin.get("time", ""),
+                    }
+                hk_ok = STATE.hotkey_registered
+                hk_err = STATE.hotkey_error
+                hk_ev = STATE.last_hotkey_event
+            self.send_json(
+                {
+                    "ok": True,
+                    "hubPort": HUB_PORT,
+                    "potplayerRunning": bool(find_potplayer_hwnd()),
+                    "bilibridge": bili,
+                    "config": cfg,
+                    "hotkeyRegistered": hk_ok,
+                    "hotkeyError": hk_err,
+                    "lastHotkeyEvent": hk_ev,
+                    "lastDouyin": last_dy,
+                }
+            )
+            return
+
+        self.send_json({"ok": False, "error": "not found"}, 404)
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        try:
+            body = self.read_json_body()
+        except Exception:
+            self.send_json({"ok": False, "error": "invalid json"}, 400)
+            return
+
+        if path == "/api/bilibridge/danmaku":
+            payload = {}
+            if "toggle" in body:
+                payload["toggle"] = bool(body["toggle"])
+            if "enabled" in body:
+                payload["enabled"] = bool(body["enabled"])
+            if "opacity" in body:
+                payload["opacity"] = int(body["opacity"])
+            res = call_bilibridge(payload, timeout=1.5)
+            self.send_json({"ok": bool(res.get("connected")), "bilibridge": res})
+            return
+
+        if path == "/api/potplayer/toggle-sub":
+            res = toggle_potplayer_subtitles()
+            self.send_json(res)
+            return
+
+        if path == "/api/hotkey/test":
+            ev = STATE.handle_global_hotkey()
+            self.send_json({"ok": True, "event": ev})
+            return
+
+        if path == "/api/config":
+            hotkey_changed = False
+            with STATE.lock:
+                if isinstance(body.get("hotkey"), str) and body["hotkey"].strip():
+                    new_hk = body["hotkey"].strip()
+                    if new_hk != STATE.config.get("hotkey"):
+                        STATE.config["hotkey"] = new_hk
+                        hotkey_changed = True
+                if isinstance(body.get("douyin"), dict):
+                    dy = STATE.config["douyin"]
+                    in_dy = body["douyin"]
+                    if "enabled" in in_dy:
+                        dy["enabled"] = bool(in_dy["enabled"])
+                    if "opacity" in in_dy:
+                        dy["opacity"] = max(20, min(100, int(in_dy["opacity"])))
+                    if "fontFace" in in_dy and str(in_dy["fontFace"]).strip():
+                        dy["fontFace"] = str(in_dy["fontFace"]).strip()[:50]
+                    if "fontSize" in in_dy:
+                        dy["fontSize"] = max(18, min(72, int(in_dy["fontSize"])))
+                    if "areaRatio" in in_dy:
+                        dy["areaRatio"] = max(0.2, min(1.0, float(in_dy["areaRatio"])))
+                    if "durationMarquee" in in_dy:
+                        dy["durationMarquee"] = max(3.0, min(16.0, float(in_dy["durationMarquee"])))
+                    if "blockKeywords" in in_dy and isinstance(in_dy["blockKeywords"], list):
+                        dy["blockKeywords"] = [
+                            str(x).strip() for x in in_dy["blockKeywords"] if str(x).strip()
+                        ][:200]
+                save_config(STATE.config)
+                cfg_copy = json.loads(json.dumps(STATE.config))
+
+            if hotkey_changed and STATE.hotkey_thread_id:
+                user32.PostThreadMessageW(STATE.hotkey_thread_id, WM_APP_RELOAD_HOTKEY, 0, 0)
+                time.sleep(0.1)
+
+            with STATE.lock:
+                hk_ok = STATE.hotkey_registered
+                hk_err = STATE.hotkey_error
+            self.send_json(
+                {
+                    "ok": True,
+                    "config": cfg_copy,
+                    "hotkeyRegistered": hk_ok,
+                    "hotkeyError": hk_err,
+                }
+            )
+            return
+
+        if path == "/api/douyin/play":
+            url = str(body.get("url") or "").strip()
+            if not url.startswith(("http://", "https://")):
+                self.send_json({"ok": False, "error": "invalid video url"}, 400)
+                return
+            aweme_id = str(body.get("awemeId") or "").strip()
+            title = str(body.get("title") or "").strip()
+            seek_str = str(body.get("seekStr") or "").strip()
+            vw = int(body.get("videoWidth") or 0)
+            vh = int(body.get("videoHeight") or 0)
+            danmaku_list = body.get("danmaku") if isinstance(body.get("danmaku"), list) else []
+
+            with STATE.lock:
+                dy_cfg = json.loads(json.dumps(STATE.config["douyin"]))
+
+            ass_path = ""
+            kept = 0
+            if dy_cfg.get("enabled", True) and danmaku_list:
+                try:
+                    ass_path, kept = generate_douyin_ass(aweme_id, danmaku_list, vw, vh, dy_cfg)
+                except Exception as e:
+                    ass_path = ""
+                    kept = 0
+
+            try:
+                launch_potplayer(url, seek_str=seek_str, title=title, sub_path=ass_path)
+            except Exception as e:
+                self.send_json({"ok": False, "error": str(e)}, 500)
+                return
+
+            with STATE.lock:
+                STATE.last_douyin = {
+                    "url": url,
+                    "awemeId": aweme_id,
+                    "title": title,
+                    "videoWidth": vw,
+                    "videoHeight": vh,
+                    "danmaku": danmaku_list,
+                    "keptCount": kept,
+                    "assPath": ass_path,
+                    "time": time.strftime("%H:%M:%S"),
+                }
+
+            self.send_json(
+                {
+                    "ok": True,
+                    "danmakuEnabled": bool(dy_cfg.get("enabled", True)),
+                    "rawCount": len(danmaku_list),
+                    "keptCount": kept,
+                    "assPath": ass_path,
+                }
+            )
+            return
+
+        if path == "/api/douyin/reload":
+            with STATE.lock:
+                last = STATE.last_douyin
+                dy_cfg = json.loads(json.dumps(STATE.config["douyin"]))
+            if not last:
+                self.send_json({"ok": False, "error": "还没有通过一键播放打开过抖音视频"}, 400)
+                return
+            ass_path = ""
+            kept = 0
+            if dy_cfg.get("enabled", True) and last.get("danmaku"):
+                ass_path, kept = generate_douyin_ass(
+                    last.get("awemeId", ""),
+                    last.get("danmaku", []),
+                    last.get("videoWidth", 0),
+                    last.get("videoHeight", 0),
+                    dy_cfg,
+                )
+            launch_potplayer(
+                last["url"],
+                title=last.get("title", ""),
+                sub_path=ass_path,
+            )
+            with STATE.lock:
+                STATE.last_douyin["keptCount"] = kept
+                STATE.last_douyin["assPath"] = ass_path
+            self.send_json({"ok": True, "keptCount": kept, "assPath": ass_path})
+            return
+
+        if path == "/api/shutdown":
+            self.send_json({"ok": True})
+            threading.Thread(target=shutdown_hub, daemon=True).start()
+            return
+
+        self.send_json({"ok": False, "error": "not found"}, 404)
+
+
+def shutdown_hub():
+    time.sleep(0.15)
+    if STATE.hotkey_thread_id:
+        user32.PostThreadMessageW(STATE.hotkey_thread_id, WM_QUIT, 0, 0)
+    if STATE.httpd:
+        STATE.httpd.shutdown()
+
+
+def main():
+    # Single-instance mutex
+    mutex = kernel32.CreateMutexW(None, False, "Local\\DouyinBiliDanmakuHub")
+    if kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        return
+
+    hk_thread = threading.Thread(target=hotkey_loop, daemon=True)
+    hk_thread.start()
+
+    httpd = ThreadingHTTPServer((HUB_HOST, HUB_PORT), HubHandler)
+    STATE.httpd = httpd
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if STATE.hotkey_thread_id:
+            user32.PostThreadMessageW(STATE.hotkey_thread_id, WM_QUIT, 0, 0)
+        httpd.server_close()
+        if mutex:
+            kernel32.CloseHandle(mutex)
+
+
+if __name__ == "__main__":
+    main()
