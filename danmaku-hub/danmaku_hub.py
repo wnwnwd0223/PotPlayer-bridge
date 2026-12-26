@@ -66,6 +66,7 @@ DEFAULT_CONFIG = {
     "hotkey": "Alt+D",
     "douyin": {
         "enabled": True,
+        "renderMode": "overlay165",
         "opacity": 85,
         "fontFace": "Microsoft YaHei",
         "fontSize": 36,
@@ -140,38 +141,94 @@ def read_bilibridge_key():
         return ""
 
 
-def call_bilibridge(payload=None, timeout=1.2):
+def call_bilibridge_endpoint(route, payload=None, timeout=1.5):
     key = read_bilibridge_key()
     if not key:
-        return {"connected": False, "error": "未找到 BiliBridge 配置（请先运行一次 BiliBridge）"}
-    url = f"http://{BILIBRIDGE_ADDR}/{key}/danmaku"
+        return {"ok": False, "connected": False, "error": "未找到 BiliBridge 配置"}
+    url = f"http://{BILIBRIDGE_ADDR}/{key}/{route}"
     data = None
     headers = {}
     method = "GET"
     if payload is not None:
         method = "POST"
-        data = json.dumps(payload).encode("utf-8")
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = json.loads(resp.read().decode("utf-8"))
-            return {
-                "connected": True,
-                "enabled": bool(body.get("enabled", True)),
-                "opacity": int(body.get("opacity", 100)),
-                "overlayActive": bool(body.get("overlayActive", False)),
-                "version": str(body.get("version", "")),
-            }
+            body["connected"] = True
+            return body
     except urllib.error.HTTPError as e:
         if e.code == 404:
-            return {
-                "connected": False,
-                "error": "运行中的 BiliBridge 为旧版（请重启 BiliBridge 以启用弹幕联动接口）",
-            }
-        return {"connected": False, "error": f"HTTP {e.code}"}
+            return {"ok": False, "connected": False, "error": "BiliBridge 为旧版（请重启 BiliBridge）"}
+        return {"ok": False, "connected": False, "error": f"HTTP {e.code}"}
     except Exception:
-        return {"connected": False, "error": "BiliBridge 未运行"}
+        return {"ok": False, "connected": False, "error": "BiliBridge 未运行"}
+
+
+def call_bilibridge(payload=None, timeout=1.2):
+    body = call_bilibridge_endpoint("danmaku", payload=payload, timeout=timeout)
+    if not body.get("connected"):
+        return {"connected": False, "error": body.get("error", "BiliBridge 未运行")}
+    return {
+        "connected": True,
+        "enabled": bool(body.get("enabled", True)),
+        "opacity": int(body.get("opacity", 100)),
+        "overlayActive": bool(body.get("overlayActive", False)),
+        "extOverlayActive": bool(body.get("extOverlayActive", False)),
+        "extEnabled": bool(body.get("extEnabled", True)),
+        "extOpacity": int(body.get("extOpacity", 85)),
+        "version": str(body.get("version", "")),
+    }
+
+
+def filter_douyin_danmaku(danmaku_list, block_keywords):
+    keywords = [k.strip().lower() for k in (block_keywords or []) if str(k).strip()]
+    out = []
+    for item in danmaku_list or []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").replace("\r", " ").replace("\n", " ").strip()
+        if not text:
+            continue
+        low = text.lower()
+        if any(kw in low for kw in keywords):
+            continue
+        offset_ms = item.get("offset_time", item.get("offsetTime", 0))
+        try:
+            t_ms = max(0, int(round(float(offset_ms))))
+        except Exception:
+            t_ms = 0
+        mode = int(item.get("mode", 1) or 1)
+        if mode not in (1, 4, 5):
+            mode = 1
+        color = int(item.get("color", 16777215) or 16777215)
+        if color <= 0 or color > 16777215:
+            color = 16777215
+        out.append({"timeMs": t_ms, "mode": mode, "color": color, "text": text})
+    return out
+
+
+def push_douyin_overlay165(title, vw, vh, danmaku_list, dy_cfg):
+    items = filter_douyin_danmaku(danmaku_list, dy_cfg.get("blockKeywords", []))
+    clean_title = re.sub(r'[\r\n\t"]+', " ", str(title or "")).strip()[:60]
+    area_pct = max(20, min(100, int(round(float(dy_cfg.get("areaRatio", 0.5)) * 100))))
+    font_size = float(dy_cfg.get("fontSize", 36))
+    font_scale = max(0.5, min(2.0, round(font_size / 36.0, 2)))
+    opacity = max(20, min(100, int(dy_cfg.get("opacity", 85))))
+    payload = {
+        "title": clean_title,
+        "width": int(vw or 0),
+        "height": int(vh or 0),
+        "area": area_pct,
+        "fontScale": font_scale,
+        "enabled": bool(dy_cfg.get("enabled", True)),
+        "opacity": opacity,
+        "items": items,
+    }
+    res = call_bilibridge_endpoint("external-danmaku", payload=payload, timeout=2.5)
+    return bool(res.get("ok")), len(items), res.get("error", "")
 
 
 def find_potplayer_hwnd():
@@ -366,9 +423,17 @@ class HubState:
             res = call_bilibridge({"toggle": True}, timeout=0.8)
             state_txt = "已开启" if res.get("enabled") else "已关闭"
             event = {"time": now, "target": "bilibili", "message": f"B站弹幕{state_txt}"}
+        elif bili.get("connected") and bili.get("extOverlayActive"):
+            res = call_bilibridge_endpoint("external-danmaku/settings", {"toggle": True}, timeout=0.8)
+            en = bool(res.get("enabled", False))
+            with self.lock:
+                self.config["douyin"]["enabled"] = en
+                save_config(self.config)
+            state_txt = "已开启" if en else "已关闭"
+            event = {"time": now, "target": "douyin", "message": f"抖音 165Hz 弹幕{state_txt}"}
         elif find_potplayer_hwnd():
             toggle_potplayer_subtitles()
-            event = {"time": now, "target": "potplayer", "message": "已切换抖音/PotPlayer 字幕弹幕显示"}
+            event = {"time": now, "target": "potplayer", "message": "已切换 PotPlayer 字幕弹幕显示"}
         elif bili.get("connected"):
             res = call_bilibridge({"toggle": True}, timeout=0.8)
             state_txt = "已开启" if res.get("enabled") else "已关闭"
@@ -557,6 +622,7 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
                         "title": STATE.last_douyin.get("title", ""),
                         "rawCount": len(STATE.last_douyin.get("danmaku") or []),
                         "keptCount": STATE.last_douyin.get("keptCount", 0),
+                        "renderMode": STATE.last_douyin.get("renderMode", "overlay165"),
                         "assPath": STATE.last_douyin.get("assPath", ""),
                         "proxyUrl": STATE.last_douyin.get("proxyUrl", ""),
                         "time": STATE.last_douyin.get("time", ""),
@@ -624,6 +690,8 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
                     in_dy = body["douyin"]
                     if "enabled" in in_dy:
                         dy["enabled"] = bool(in_dy["enabled"])
+                    if "renderMode" in in_dy and in_dy["renderMode"] in ("overlay165", "ass"):
+                        dy["renderMode"] = in_dy["renderMode"]
                     if "opacity" in in_dy:
                         dy["opacity"] = max(20, min(100, int(in_dy["opacity"])))
                     if "fontFace" in in_dy and str(in_dy["fontFace"]).strip():
@@ -640,6 +708,16 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
                         ][:200]
                 save_config(STATE.config)
                 cfg_copy = json.loads(json.dumps(STATE.config))
+
+            # Sync Douyin live enabled/opacity immediately to running 165Hz overlay
+            if isinstance(body.get("douyin"), dict):
+                live_patch = {}
+                if "enabled" in body["douyin"]:
+                    live_patch["enabled"] = bool(cfg_copy["douyin"]["enabled"])
+                if "opacity" in body["douyin"]:
+                    live_patch["opacity"] = int(cfg_copy["douyin"]["opacity"])
+                if live_patch:
+                    call_bilibridge_endpoint("external-danmaku/settings", live_patch, timeout=0.6)
 
             if hotkey_changed and STATE.hotkey_thread_id:
                 user32.PostThreadMessageW(STATE.hotkey_thread_id, WM_APP_RELOAD_HOTKEY, 0, 0)
@@ -679,12 +757,8 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
 
             ass_path = ""
             kept = 0
-            if dy_cfg.get("enabled", True) and danmaku_list:
-                try:
-                    ass_path, kept = generate_douyin_ass(aweme_id, danmaku_list, vw, vh, dy_cfg)
-                except Exception:
-                    ass_path = ""
-                    kept = 0
+            render_mode = dy_cfg.get("renderMode", "overlay165")
+            used_mode = render_mode
 
             sid = register_proxy_stream(
                 all_urls,
@@ -693,11 +767,41 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
             )
             proxy_url = f"http://{HUB_HOST}:{HUB_PORT}/stream/{sid}.mp4"
 
-            try:
-                launch_potplayer(proxy_url, seek_str=seek_str, title=title, sub_path=ass_path)
-            except Exception as e:
-                self.send_json({"ok": False, "error": str(e)}, 500)
-                return
+            if render_mode == "ass":
+                call_bilibridge_endpoint("external-danmaku/settings", {"stop": True}, timeout=0.5)
+                if dy_cfg.get("enabled", True) and danmaku_list:
+                    try:
+                        ass_path, kept = generate_douyin_ass(aweme_id, danmaku_list, vw, vh, dy_cfg)
+                    except Exception:
+                        ass_path, kept = "", 0
+                try:
+                    launch_potplayer(proxy_url, seek_str=seek_str, title=title, sub_path=ass_path)
+                except Exception as e:
+                    self.send_json({"ok": False, "error": str(e)}, 500)
+                    return
+            else:
+                # Default 165Hz high-refresh native overlay via BiliBridge engine (silky smooth with DR 165fps!)
+                try:
+                    launch_potplayer(proxy_url, seek_str=seek_str, title=title, sub_path="")
+                except Exception as e:
+                    self.send_json({"ok": False, "error": str(e)}, 500)
+                    return
+                if danmaku_list:
+                    ok_ov, kept_ov, _ = push_douyin_overlay165(title, vw, vh, danmaku_list, dy_cfg)
+                    if ok_ov:
+                        kept = kept_ov
+                        used_mode = "overlay165"
+                    elif dy_cfg.get("enabled", True):
+                        # Fallback to ASS if BiliBridge isn't running
+                        try:
+                            ass_path, kept = generate_douyin_ass(aweme_id, danmaku_list, vw, vh, dy_cfg)
+                            if ass_path:
+                                launch_potplayer(proxy_url, seek_str=seek_str, title=title, sub_path=ass_path)
+                                used_mode = "ass"
+                        except Exception:
+                            pass
+                else:
+                    call_bilibridge_endpoint("external-danmaku/settings", {"stop": True}, timeout=0.5)
 
             with STATE.lock:
                 STATE.last_douyin = {
@@ -711,6 +815,7 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
                     "videoHeight": vh,
                     "danmaku": danmaku_list,
                     "keptCount": kept,
+                    "renderMode": used_mode,
                     "assPath": ass_path,
                     "time": time.strftime("%H:%M:%S"),
                 }
@@ -719,6 +824,7 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
                 {
                     "ok": True,
                     "proxyUrl": proxy_url,
+                    "renderMode": used_mode,
                     "danmakuEnabled": bool(dy_cfg.get("enabled", True)),
                     "rawCount": len(danmaku_list),
                     "keptCount": kept,
@@ -734,26 +840,42 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
             if not last:
                 self.send_json({"ok": False, "error": "还没有通过一键播放打开过抖音视频"}, 400)
                 return
+            render_mode = dy_cfg.get("renderMode", "overlay165")
             ass_path = ""
             kept = 0
-            if dy_cfg.get("enabled", True) and last.get("danmaku"):
-                ass_path, kept = generate_douyin_ass(
-                    last.get("awemeId", ""),
-                    last.get("danmaku", []),
+            if render_mode == "overlay165":
+                ok_ov, kept_ov, err_ov = push_douyin_overlay165(
+                    last.get("title", ""),
                     last.get("videoWidth", 0),
                     last.get("videoHeight", 0),
+                    last.get("danmaku", []),
                     dy_cfg,
                 )
-            play_target = last.get("proxyUrl") or last["url"]
-            launch_potplayer(
-                play_target,
-                title=last.get("title", ""),
-                sub_path=ass_path,
-            )
+                if not ok_ov:
+                    self.send_json({"ok": False, "error": err_ov or "BiliBridge 165Hz 弹幕引擎未连接"}, 500)
+                    return
+                kept = kept_ov
+            else:
+                call_bilibridge_endpoint("external-danmaku/settings", {"stop": True}, timeout=0.5)
+                if dy_cfg.get("enabled", True) and last.get("danmaku"):
+                    ass_path, kept = generate_douyin_ass(
+                        last.get("awemeId", ""),
+                        last.get("danmaku", []),
+                        last.get("videoWidth", 0),
+                        last.get("videoHeight", 0),
+                        dy_cfg,
+                    )
+                play_target = last.get("proxyUrl") or last["url"]
+                launch_potplayer(
+                    play_target,
+                    title=last.get("title", ""),
+                    sub_path=ass_path,
+                )
             with STATE.lock:
                 STATE.last_douyin["keptCount"] = kept
                 STATE.last_douyin["assPath"] = ass_path
-            self.send_json({"ok": True, "keptCount": kept, "assPath": ass_path})
+                STATE.last_douyin["renderMode"] = render_mode
+            self.send_json({"ok": True, "renderMode": render_mode, "keptCount": kept, "assPath": ass_path})
             return
 
         if path == "/api/shutdown":

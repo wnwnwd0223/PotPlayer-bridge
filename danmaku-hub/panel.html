@@ -294,13 +294,24 @@
       <!-- 抖音弹幕卡片 -->
       <div class="card">
         <div class="card-head">
-          <div class="card-title">🎵 抖音弹幕 <span class="tag dy">路线 A · 开源 danmaku2ass</span></div>
+          <div class="card-title">🎵 抖音弹幕 <span class="tag dy">165Hz 同频高刷</span></div>
         </div>
 
         <div class="row">
           <div>
-            <div class="label-title">自动加载抖音弹幕</div>
-            <div class="label-desc">点网页「▶ PotPlayer」时自动生成 .ass 弹幕轨随视频打开</div>
+            <div class="label-title">渲染引擎模式</div>
+            <div class="label-desc">高刷独立层与显示器 165Hz 同步（解决补帧后 ASS 弹幕 30fps 卡顿）</div>
+          </div>
+          <select id="dyRenderMode">
+            <option value="overlay165">165Hz 高刷独立层（推荐·同频丝滑）</option>
+            <option value="ass">ASS 字幕轨（旧模式·跟随源视频帧率）</option>
+          </select>
+        </div>
+
+        <div class="row">
+          <div>
+            <div class="label-title">显示抖音弹幕</div>
+            <div class="label-desc">高刷模式下播放中秒生效；也可用 Alt + D 随时开关</div>
           </div>
           <label class="switch">
             <input id="dyEnabled" type="checkbox" checked />
@@ -453,6 +464,7 @@
       if (isInitial && st.config) {
         $('hotkeySelect').value = st.config.hotkey || 'Alt+D';
         const dy = st.config.douyin || {};
+        $('dyRenderMode').value = dy.renderMode || 'overlay165';
         $('dyEnabled').checked = dy.enabled !== false;
         $('dyOpacity').value = dy.opacity ?? 85;
         $('dyOpacityVal').textContent = (dy.opacity ?? 85) + '%';
@@ -467,7 +479,8 @@
 
       if (st.lastDouyin) {
         const ld = st.lastDouyin;
-        $('dyNote').innerHTML = `最近一次抖音播放（${ld.time}）：<b>${ld.title || ld.awemeId || '抖音视频'}</b><br/>抓到原始弹幕 <b>${ld.rawCount}</b> 条，生成 ASS 有效弹幕 <b>${ld.keptCount}</b> 条。`;
+        const modeTxt = ld.renderMode === 'ass' ? 'ASS 字幕轨' : '165Hz 高刷独立层';
+        $('dyNote').innerHTML = `最近一次抖音播放（${ld.time}）：<b>${ld.title || ld.awemeId || '抖音视频'}</b><br/>模式：<b>${modeTxt}</b> · 原始弹幕 <b>${ld.rawCount}</b> 条，有效显示 <b>${ld.keptCount}</b> 条。`;
       }
     }
 
@@ -536,8 +549,16 @@
       refresh(false);
     });
 
-    // 抖音设置控制
+    // 抖音实时开关与透明度（高刷模式下播放中立即生效）
+    $('dyEnabled').addEventListener('change', async () => {
+      const res = await api('/api/config', { douyin: { enabled: $('dyEnabled').checked } });
+      if (res.ok) showToast('抖音弹幕已' + ($('dyEnabled').checked ? '开启' : '关闭'));
+    });
     $('dyOpacity').addEventListener('input', () => $('dyOpacityVal').textContent = $('dyOpacity').value + '%');
+    $('dyOpacity').addEventListener('change', async () => {
+      const res = await api('/api/config', { douyin: { opacity: Number($('dyOpacity').value) } });
+      if (res.ok) showToast(`抖音弹幕不透明度已调为 ${$('dyOpacity').value}%`);
+    });
     $('dyFontSize').addEventListener('input', () => $('dyFontSizeVal').textContent = $('dyFontSize').value);
     $('dyDuration').addEventListener('input', () => $('dyDurationVal').textContent = $('dyDuration').value + ' 秒');
     document.querySelectorAll('#dyAreaChips .chip').forEach((btn) => {
@@ -551,6 +572,7 @@
         .filter(Boolean);
       return {
         enabled: $('dyEnabled').checked,
+        renderMode: $('dyRenderMode').value,
         opacity: Number($('dyOpacity').value),
         fontSize: Number($('dyFontSize').value),
         fontFace: $('dyFontFace').value,
