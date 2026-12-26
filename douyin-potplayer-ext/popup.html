@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>抖音 → PotPlayer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 340px;
+      padding: 14px;
+      background: #161823;
+      color: #f1f3f9;
+      font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+      font-size: 13px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .title {
+      font-size: 15px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(37, 244, 238, 0.14);
+      color: #25f4ee;
+    }
+    .primary-btn {
+      width: 100%;
+      padding: 10px 12px;
+      border: none;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #fe2c55, #e01e49);
+      color: #fff;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+      margin-bottom: 12px;
+      transition: opacity 0.15s;
+    }
+    .primary-btn:hover { opacity: 0.92; }
+    .primary-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .opts {
+      background: rgba(255, 255, 255, 0.05);
+      border-radius: 10px;
+      padding: 8px 10px;
+      margin-bottom: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .opt-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: #d6dae6;
+      cursor: pointer;
+    }
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      font-size: 12px;
+      color: #9ba3b8;
+    }
+    .link-btn {
+      background: none;
+      border: none;
+      color: #25f4ee;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .list {
+      max-height: 220px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .item {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 8px;
+      padding: 8px 9px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .meta {
+      min-width: 0;
+      flex: 1;
+    }
+    .meta-main {
+      font-size: 12px;
+      color: #eef1f8;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .meta-sub {
+      font-size: 11px;
+      color: #8f97ad;
+      margin-top: 2px;
+    }
+    .item-actions {
+      display: flex;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    .mini-btn {
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.08);
+      color: #fff;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .mini-btn.play {
+      background: rgba(37, 244, 238, 0.18);
+      border-color: rgba(37, 244, 238, 0.45);
+      color: #25f4ee;
+    }
+    .empty {
+      text-align: center;
+      padding: 16px 8px;
+      color: #848ca2;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .tip {
+      margin-top: 10px;
+      font-size: 11px;
+      color: #7e869c;
+      line-height: 1.45;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">▶ 抖音 → PotPlayer</div>
+    <span class="badge">Alt + P</span>
+  </div>
+
+  <button id="playCurrentBtn" class="primary-btn">在 PotPlayer 中播放当前视频</button>
+
+  <div class="opts">
+    <label class="opt-row">
+      <span>点击后自动暂停网页视频</span>
+      <input id="optAutoPause" type="checkbox" checked />
+    </label>
+    <label class="opt-row">
+      <span>同步当前网页播放进度</span>
+      <input id="optSyncSeek" type="checkbox" checked />
+    </label>
+  </div>
+
+  <div class="section-head">
+    <span>本页近期嗅探到的视频流（备用直选）</span>
+    <button id="clearBtn" class="link-btn">清空</button>
+  </div>
+
+  <div id="videoList" class="list"></div>
+
+  <div id="statusTip" class="tip">
+    仅作用于网页版抖音（www.douyin.com），通过 potplayer: 协议调用，不改动你的 PotPlayer / 补帧设置。
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

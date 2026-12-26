@@ -1,0 +1,62 @@
+{
+  "manifest_version": 3,
+  "name": "抖音 → PotPlayer 一键播放",
+  "version": "1.0.0",
+  "description": "在网页版抖音一键调用本地 PotPlayer 播放当前视频，零改动沿用本机补帧与渲染设置。",
+  "icons": {
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "webRequest",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://*.douyin.com/*",
+    "https://*.douyinvod.com/*",
+    "https://*.bytevcloudapi.com/*",
+    "https://*.vlabvod.com/*",
+    "https://*.toutiaovod.com/*",
+    "https://*.zjcdn.com/*",
+    "https://*.snssdk.com/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.douyin.com/*",
+        "https://douyin.com/*"
+      ],
+      "js": [
+        "page-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://www.douyin.com/*",
+        "https://douyin.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "抖音 → PotPlayer",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+# 第三方现成开源成品与下载缓存（避免大体积 exe 占用仓库或切换分支时被进程锁住）
+_downloads/
+BiliBridge/
+cat-catch/
+URLProtocol/
+
+# 临时与系统文件
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
