@@ -1,7 +1,7 @@
-diff --git  'a/' + ($args[0].Groups[1].Value -replace '\\\\','/')   'b/' + ($args[0].Groups[1].Value -replace '\\\\','/') 
+diff --git a/cmd/bilibridge/desktop_windows.go b/cmd/bilibridge/desktop_windows.go
 index bb37a4e..ea9c3e6 100644
----  'a/' + ($args[0].Groups[1].Value -replace '\\\\','/') 
-+++  'b/' + ($args[0].Groups[1].Value -replace '\\\\','/') 
+--- a/cmd/bilibridge/desktop_windows.go
++++ b/cmd/bilibridge/desktop_windows.go
 @@ -17,9 +17,11 @@ import (
  	"path"
  	"regexp"
@@ -309,10 +309,10 @@ index bb37a4e..ea9c3e6 100644
  	danmaku.Show(ctx, w, title, m.Video.Width, m.Video.Height, layout,
  		func() (bool, int) {
  			cfg := d.settings()
-diff --git  'a/' + ($args[0].Groups[1].Value -replace '\\\\','/')   'b/' + ($args[0].Groups[1].Value -replace '\\\\','/') 
+diff --git a/internal/danmaku/overlay_windows.go b/internal/danmaku/overlay_windows.go
 index 4fa899e..d670388 100644
----  'a/' + ($args[0].Groups[1].Value -replace '\\\\','/') 
-+++  'b/' + ($args[0].Groups[1].Value -replace '\\\\','/') 
+--- a/internal/danmaku/overlay_windows.go
++++ b/internal/danmaku/overlay_windows.go
 @@ -54,6 +54,9 @@ var (
  	user             = windows.NewLazySystemDLL("user32.dll")
  	gdi              = windows.NewLazySystemDLL("gdi32.dll")
