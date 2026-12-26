@@ -181,6 +181,7 @@
     const videoEl = findActiveVideo();
 
     let finalUrl = explicitUrl;
+    let urlList = [];
     let title = '';
     let awemeId = '';
     let danmaku = [];
@@ -194,6 +195,7 @@
         finalUrl = mainInfo.url;
         source = mainInfo.source || 'page';
       }
+      if (Array.isArray(mainInfo.urlList)) urlList = mainInfo.urlList;
       if (mainInfo.title) title = mainInfo.title;
       if (mainInfo.awemeId) awemeId = mainInfo.awemeId;
       if (Array.isArray(mainInfo.danmaku)) danmaku = mainInfo.danmaku;
@@ -201,11 +203,14 @@
       if (mainInfo.videoHeight) videoHeight = mainInfo.videoHeight;
     }
 
-    if (!finalUrl) {
-      const sniffed = await getSniffedFromBackground();
-      if (sniffed.length > 0) {
-        finalUrl = sniffed[0].url;
-        source = 'webRequest';
+    const sniffed = await getSniffedFromBackground();
+    if (!finalUrl && sniffed.length > 0) {
+      finalUrl = sniffed[0].url;
+      source = 'webRequest';
+    }
+    if (sniffed.length > 0) {
+      for (const s of sniffed.slice(0, 3)) {
+        if (s.url && !urlList.includes(s.url)) urlList.push(s.url);
       }
     }
 
@@ -230,9 +235,11 @@
 
     if (!title) title = guessPageTitle();
 
-    // Prefer local Unified Danmaku Hub (generates ASS danmaku via danmaku2ass + launches PotPlayer directly)
+    // Prefer local Unified Danmaku Hub (proxies Douyin stream over local HTTP + generates ASS danmaku)
     const hubRes = await playViaHub({
       url: finalUrl,
+      urlList,
+      userAgent: navigator.userAgent,
       awemeId,
       title,
       seekStr,

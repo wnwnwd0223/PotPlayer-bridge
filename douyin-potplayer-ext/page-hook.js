@@ -18,69 +18,84 @@
     return '';
   }
 
-  function pickBestUrlFromList(list) {
-    if (!Array.isArray(list)) return '';
+  function collectUrlsFromList(list) {
+    if (!Array.isArray(list)) return [];
     const valid = list.map(normalizeHttpUrl).filter(Boolean);
-    if (!valid.length) return '';
-    // Prefer direct douyinvod/bytevcloud URLs without watermark
-    const preferred = valid.find(
-      (u) => !u.includes('playwm') && /(douyinvod|bytevcloudapi|vlabvod|toutiaovod|zjcdn)/i.test(u)
-    );
-    return preferred || valid.find((u) => !u.includes('playwm')) || valid[0];
+    if (!valid.length) return [];
+    // Sort direct douyinvod/bytevcloud non-watermark mirrors first
+    return valid.sort((a, b) => {
+      const score = (u) => {
+        let s = 0;
+        if (!u.includes('playwm')) s += 4;
+        if (/(douyinvod|bytevcloudapi|vlabvod|toutiaovod|zjcdn)/i.test(u)) s += 2;
+        if (u.includes('/aweme/v1/play')) s -= 2;
+        return s;
+      };
+      return score(b) - score(a);
+    });
   }
 
-  function extractBestFromVideoObj(video) {
-    if (!video || typeof video !== 'object') return '';
+  function pickBestUrlFromList(list) {
+    return collectUrlsFromList(list)[0] || '';
+  }
 
-    // 1. Check bit_rate array (pick highest bitrate compatible H.264/HEVC stream; avoid rare H.266/bytevc2)
+  function extractUrlListFromVideoObj(video) {
+    if (!video || typeof video !== 'object') return [];
+    const collected = [];
+    const pushAll = (arr) => {
+      for (const u of arr) {
+        if (u && !collected.includes(u)) collected.push(u);
+      }
+    };
+
     if (Array.isArray(video.bit_rate) && video.bit_rate.length > 0) {
       const candidates = video.bit_rate
         .filter((b) => b && b.play_addr && Array.isArray(b.play_addr.url_list))
         .map((b) => {
-          const url = pickBestUrlFromList(b.play_addr.url_list);
-          const codec = Number(b.is_bytevc1 || 0); // 0=H264, 1=HEVC (both supported well by LAV+RTX4070)
+          const urls = collectUrlsFromList(b.play_addr.url_list);
           const gear = String(b.gear_name || '').toLowerCase();
           const isByteVC2 = gear.includes('bytevc2') || Number(b.is_h265) === 2;
           const bitrate = Number(b.bit_rate || 0);
-          return { url, bitrate, codec, isByteVC2 };
+          return { urls, bitrate, isByteVC2 };
         })
-        .filter((c) => c.url && !c.isByteVC2)
+        .filter((c) => c.urls.length > 0 && !c.isByteVC2)
         .sort((a, b) => b.bitrate - a.bitrate);
 
-      if (candidates.length > 0) {
-        return candidates[0].url;
+      for (const c of candidates.slice(0, 2)) {
+        pushAll(c.urls);
       }
     }
 
-    // 2. Fallback to play_addr / playAddr / play_addr_h264
     for (const key of ['play_addr', 'playAddr', 'play_addr_265', 'play_addr_h264', 'download_addr']) {
       const addr = video[key];
       if (!addr) continue;
       if (typeof addr === 'string') {
         const u = normalizeHttpUrl(addr);
-        if (u) return u;
+        if (u) pushAll([u]);
       } else if (Array.isArray(addr)) {
-        const u = pickBestUrlFromList(addr.map((x) => (typeof x === 'string' ? x : x?.src || x?.url || '')));
-        if (u) return u;
+        pushAll(collectUrlsFromList(addr.map((x) => (typeof x === 'string' ? x : x?.src || x?.url || ''))));
       } else if (typeof addr === 'object') {
-        const u = pickBestUrlFromList(addr.url_list || addr.urlList);
-        if (u) return u;
+        pushAll(collectUrlsFromList(addr.url_list || addr.urlList));
       }
     }
-    return '';
+    return collected;
+  }
+
+  function extractBestFromVideoObj(video) {
+    return extractUrlListFromVideoObj(video)[0] || '';
   }
 
   function saveAweme(obj) {
     if (!obj || typeof obj !== 'object') return;
     const id = String(obj.aweme_id || obj.awemeId || '').trim();
     if (!id || !/^\d{10,}$/.test(id)) return;
-    const url = extractBestFromVideoObj(obj.video);
-    if (!url) return;
+    const urls = extractUrlListFromVideoObj(obj.video);
+    if (!urls.length) return;
 
     const desc = String(obj.desc || '').trim();
     const author = String(obj.author?.nickname || obj.authorInfo?.nickname || '').trim();
     if (awemeMap.has(id)) awemeMap.delete(id);
-    awemeMap.set(id, { id, desc, author, url });
+    awemeMap.set(id, { id, desc, author, url: urls[0], urls });
     while (awemeMap.size > MAX_AWEME_CACHE) {
       const oldest = awemeMap.keys().next().value;
       awemeMap.delete(oldest);
@@ -254,8 +269,13 @@
   };
 
   function inspectNodeForInfo(videoEl) {
-    const result = { url: '', title: '', awemeId: '', source: '' };
+    const result = { url: '', urlList: [], title: '', awemeId: '', source: '' };
     if (!videoEl) return result;
+    const addUrls = (arr) => {
+      for (const u of arr || []) {
+        if (u && !result.urlList.includes(u)) result.urlList.push(u);
+      }
+    };
 
     // 1. Direct <video> currentSrc / src / <source>
     const directCandidates = [videoEl.currentSrc, videoEl.getAttribute('src')];
@@ -263,13 +283,11 @@
     for (const s of sources) {
       directCandidates.push(s.src, s.getAttribute('src'));
     }
-    for (const c of directCandidates) {
-      const u = normalizeHttpUrl(c);
-      if (u) {
-        result.url = u;
-        result.source = 'video-direct';
-        break;
-      }
+    const directUrls = collectUrlsFromList(directCandidates);
+    if (directUrls.length) {
+      result.url = directUrls[0];
+      result.source = 'video-direct';
+      addUrls(directUrls);
     }
 
     // 2. Walk ancestors for xgplayer instance and React Fiber props (to get title, awemeId, and/or real URL)
@@ -326,10 +344,11 @@
               if (!result.title && typeof aweme.desc === 'string' && aweme.desc.trim()) {
                 result.title = aweme.desc.trim();
               }
-              if (!result.url && aweme.video) {
-                const u = extractBestFromVideoObj(aweme.video);
-                if (u) {
-                  result.url = u;
+              if (aweme.video) {
+                const uList = extractUrlListFromVideoObj(aweme.video);
+                addUrls(uList);
+                if (!result.url && uList.length) {
+                  result.url = uList[0];
                   result.source = 'react-fiber';
                 }
               }
@@ -364,6 +383,7 @@
     // 4. Match against passively cached API awemeMap
     if (result.awemeId && awemeMap.has(result.awemeId)) {
       const cached = awemeMap.get(result.awemeId);
+      addUrls(cached.urls || (cached.url ? [cached.url] : []));
       if (!result.url && cached.url) {
         result.url = cached.url;
         result.source = 'api-cache';

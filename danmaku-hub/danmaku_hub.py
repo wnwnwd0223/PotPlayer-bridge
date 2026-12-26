@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import secrets
 import socketserver
 import subprocess
 import sys
@@ -21,6 +22,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 from xml.sax.saxutils import escape as xml_escape
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -290,10 +292,50 @@ def generate_douyin_ass(aweme_id, danmaku_list, video_width, video_height, douyi
     return out_path, kept
 
 
-def launch_potplayer(url, referer="https://www.douyin.com/", seek_str="", title="", sub_path=""):
+DEFAULT_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/132.0.0.0 Safari/537.36 Edg/132.0.0.0"
+)
+
+STREAM_STORE = {}  # stream_id -> { urls, referer, user_agent, created }
+STREAM_LOCK = threading.Lock()
+
+
+def register_proxy_stream(urls, referer="https://www.douyin.com/", user_agent=""):
+    clean_urls = []
+    seen = set()
+    for u in urls or []:
+        s = str(u or "").strip()
+        if s.startswith(("http://", "https://")) and s not in seen:
+            seen.add(s)
+            clean_urls.append(s)
+    if not clean_urls:
+        return ""
+    sid = secrets.token_hex(8)
+    with STREAM_LOCK:
+        # Keep only the 20 most recent streams
+        if len(STREAM_STORE) >= 20:
+            oldest = sorted(STREAM_STORE.items(), key=lambda kv: kv[1]["created"])[: len(STREAM_STORE) - 19]
+            for k, _ in oldest:
+                STREAM_STORE.pop(k, None)
+        STREAM_STORE[sid] = {
+            "urls": clean_urls,
+            "referer": referer or "https://www.douyin.com/",
+            "user_agent": user_agent or DEFAULT_UA,
+            "created": time.time(),
+            "last_status": 0,
+            "last_error": "",
+        }
+    return sid
+
+
+def launch_potplayer(url, referer="", seek_str="", title="", sub_path=""):
     if not os.path.exists(POTPLAYER_EXE):
         raise FileNotFoundError(f"找不到 PotPlayer: {POTPLAYER_EXE}")
-    args = [POTPLAYER_EXE, url, f"/referer={referer}"]
+    args = [POTPLAYER_EXE, url]
+    if referer:
+        args.append(f"/referer={referer}")
     if seek_str:
         args.append(f"/seek={seek_str}")
     if title:
@@ -398,8 +440,98 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
 
+    def handle_stream_proxy(self, sid, head_only=False):
+        with STREAM_LOCK:
+            entry = STREAM_STORE.get(sid)
+        if not entry:
+            self.send_error(404, "stream not found")
+            return
+
+        range_hdr = self.headers.get("Range")
+        base_headers = {
+            "User-Agent": entry["user_agent"],
+            "Referer": entry["referer"],
+            "Origin": "https://www.douyin.com",
+            "Accept": "*/*",
+            "Accept-Encoding": "identity",
+            "Connection": "keep-alive",
+        }
+        if range_hdr:
+            base_headers["Range"] = range_hdr
+
+        resp = None
+        last_err = ""
+        for upstream_url in entry["urls"]:
+            try:
+                req = urllib.request.Request(
+                    upstream_url,
+                    headers=base_headers,
+                    method="HEAD" if head_only else "GET",
+                )
+                resp = urllib.request.urlopen(req, timeout=15)
+                entry["last_status"] = getattr(resp, "status", 200)
+                entry["last_error"] = ""
+                break
+            except urllib.error.HTTPError as e:
+                last_err = f"HTTP {e.code} ({urlparse(upstream_url).hostname})"
+                entry["last_status"] = e.code
+                entry["last_error"] = last_err
+                try:
+                    e.close()
+                except Exception:
+                    pass
+            except Exception as e:
+                last_err = f"{type(e).__name__}: {e}"
+                entry["last_error"] = last_err
+
+        if resp is None:
+            self.send_error(502, f"Upstream failed: {last_err}")
+            return
+
+        try:
+            status = getattr(resp, "status", 200)
+            self.send_response(status)
+            ct = resp.headers.get("Content-Type") or "video/mp4"
+            self.send_header("Content-Type", ct)
+            self.send_header("Accept-Ranges", resp.headers.get("Accept-Ranges") or "bytes")
+            for h in ("Content-Length", "Content-Range"):
+                v = resp.headers.get(h)
+                if v:
+                    self.send_header(h, v)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
+            if not head_only:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                        break
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+    def do_HEAD(self):
+        path = self.path.split("?", 1)[0]
+        m = re.match(r"^/stream/([0-9a-f]+)(?:\.[A-Za-z0-9]+)?$", path)
+        if m:
+            self.handle_stream_proxy(m.group(1), head_only=True)
+            return
+        self.send_response(404)
+        self.end_headers()
+
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        m = re.match(r"^/stream/([0-9a-f]+)(?:\.[A-Za-z0-9]+)?$", path)
+        if m:
+            self.handle_stream_proxy(m.group(1), head_only=False)
+            return
+
         if path in ("/", "/index.html"):
             try:
                 with open(PANEL_PATH, "rb") as f:
@@ -426,6 +558,7 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
                         "rawCount": len(STATE.last_douyin.get("danmaku") or []),
                         "keptCount": STATE.last_douyin.get("keptCount", 0),
                         "assPath": STATE.last_douyin.get("assPath", ""),
+                        "proxyUrl": STATE.last_douyin.get("proxyUrl", ""),
                         "time": STATE.last_douyin.get("time", ""),
                     }
                 hk_ok = STATE.hotkey_registered
@@ -527,12 +660,16 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
 
         if path == "/api/douyin/play":
             url = str(body.get("url") or "").strip()
-            if not url.startswith(("http://", "https://")):
+            url_list = body.get("urlList") if isinstance(body.get("urlList"), list) else []
+            all_urls = [url] + [str(u) for u in url_list if u]
+            all_urls = [u.strip() for u in all_urls if u.strip().startswith(("http://", "https://"))]
+            if not all_urls:
                 self.send_json({"ok": False, "error": "invalid video url"}, 400)
                 return
             aweme_id = str(body.get("awemeId") or "").strip()
             title = str(body.get("title") or "").strip()
             seek_str = str(body.get("seekStr") or "").strip()
+            user_agent = str(body.get("userAgent") or "").strip()
             vw = int(body.get("videoWidth") or 0)
             vh = int(body.get("videoHeight") or 0)
             danmaku_list = body.get("danmaku") if isinstance(body.get("danmaku"), list) else []
@@ -545,19 +682,29 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
             if dy_cfg.get("enabled", True) and danmaku_list:
                 try:
                     ass_path, kept = generate_douyin_ass(aweme_id, danmaku_list, vw, vh, dy_cfg)
-                except Exception as e:
+                except Exception:
                     ass_path = ""
                     kept = 0
 
+            sid = register_proxy_stream(
+                all_urls,
+                referer="https://www.douyin.com/",
+                user_agent=user_agent,
+            )
+            proxy_url = f"http://{HUB_HOST}:{HUB_PORT}/stream/{sid}.mp4"
+
             try:
-                launch_potplayer(url, seek_str=seek_str, title=title, sub_path=ass_path)
+                launch_potplayer(proxy_url, seek_str=seek_str, title=title, sub_path=ass_path)
             except Exception as e:
                 self.send_json({"ok": False, "error": str(e)}, 500)
                 return
 
             with STATE.lock:
                 STATE.last_douyin = {
-                    "url": url,
+                    "url": all_urls[0],
+                    "urlList": all_urls,
+                    "userAgent": user_agent,
+                    "proxyUrl": proxy_url,
                     "awemeId": aweme_id,
                     "title": title,
                     "videoWidth": vw,
@@ -571,6 +718,7 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
             self.send_json(
                 {
                     "ok": True,
+                    "proxyUrl": proxy_url,
                     "danmakuEnabled": bool(dy_cfg.get("enabled", True)),
                     "rawCount": len(danmaku_list),
                     "keptCount": kept,
@@ -596,8 +744,9 @@ class HubHandler(http.server.BaseHTTPRequestHandler):
                     last.get("videoHeight", 0),
                     dy_cfg,
                 )
+            play_target = last.get("proxyUrl") or last["url"]
             launch_potplayer(
-                last["url"],
+                play_target,
                 title=last.get("title", ""),
                 sub_path=ass_path,
             )
