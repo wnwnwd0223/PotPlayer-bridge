@@ -1,0 +1,334 @@
+diff --git  'a/' + ($args[0].Groups[1].Value -replace '\\\\','/')   'b/' + ($args[0].Groups[1].Value -replace '\\\\','/') 
+index bb37a4e..ea9c3e6 100644
+---  'a/' + ($args[0].Groups[1].Value -replace '\\\\','/') 
++++  'b/' + ($args[0].Groups[1].Value -replace '\\\\','/') 
+@@ -17,9 +17,11 @@ import (
+ 	"path"
+ 	"regexp"
+ 	"slices"
++	"sort"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"bilibridge/internal/bili"
+@@ -49,11 +51,17 @@ type desktop struct {
+ 	webMu     sync.Mutex
+ 	webCancel context.CancelFunc
+ 
+-	media      map[string]albumMedia
+-	albumLoads map[string]*albumLoad
+-	albumSlots chan struct{}
+-	albumCtx   context.Context
+-	stopAlbums context.CancelFunc
++	media           map[string]albumMedia
++	albumLoads      map[string]*albumLoad
++	albumSlots      chan struct{}
++	albumCtx        context.Context
++	stopAlbums      context.CancelFunc
++	overlayCount    atomic.Int32
++	extMu           sync.Mutex
++	extCancel       context.CancelFunc
++	extEnabled      bool
++	extOpacity      int
++	extOverlayCount atomic.Int32
+ }
+ 
+ type webSession struct {
+@@ -290,6 +298,12 @@ func (d *desktop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+ 	switch {
+ 	case r.Method == http.MethodPost && route == "bridge":
+ 		d.serveBridge(w, r)
++	case (r.Method == http.MethodGet || r.Method == http.MethodPost) && route == "danmaku":
++		d.serveDanmakuControl(w, r)
++	case r.Method == http.MethodPost && route == "external-danmaku":
++		d.serveExternalDanmaku(w, r)
++	case (r.Method == http.MethodGet || r.Method == http.MethodPost) && route == "external-danmaku/settings":
++		d.serveExternalDanmakuSettings(w, r)
+ 	case r.Method == http.MethodGet && (route == "home.bbalbum" && cfg.Home ||
+ 		route == "favorites.bbalbum" && cfg.Favorite || route == "live.bbalbum" && cfg.Live):
+ 		d.serveCatalog(w, r, route, cfg.baseURL())
+@@ -773,7 +787,258 @@ func (b danmakuBlock) excludes(item bili.Danmaku) bool {
+ 	}
+ }
+ 
++func (d *desktop) serveDanmakuControl(w http.ResponseWriter, r *http.Request) {
++	w.Header().Set("Content-Type", "application/json")
++	if r.Header.Get("Origin") != "" {
++		http.Error(w, `{"ok":false,"error":"forbidden origin"}`, http.StatusForbidden)
++		return
++	}
++	if r.Method == http.MethodPost {
++		var req struct {
++			Enabled *bool `json:"enabled"`
++			Toggle  bool  `json:"toggle"`
++			Opacity *int  `json:"opacity"`
++		}
++		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
++			http.Error(w, `{"ok":false,"error":"invalid json"}`, http.StatusBadRequest)
++			return
++		}
++		cfg := d.settings()
++		if req.Toggle {
++			cfg.Danmaku = !cfg.Danmaku
++		} else if req.Enabled != nil {
++			cfg.Danmaku = *req.Enabled
++		}
++		if req.Opacity != nil {
++			op := *req.Opacity
++			if op < 20 {
++				op = 20
++			} else if op > 100 {
++				op = 100
++			}
++			cfg.DanmakuOpacity = op
++		}
++		if err := d.setSettings(cfg); err != nil {
++			http.Error(w, `{"ok":false,"error":"save failed"}`, http.StatusInternalServerError)
++			return
++		}
++	}
++	cfg := d.settings()
++	d.extMu.Lock()
++	extEn := d.extEnabled
++	extOp := d.extOpacity
++	if extOp < 20 || extOp > 100 {
++		extOp = 85
++	}
++	d.extMu.Unlock()
++	json.NewEncoder(w).Encode(map[string]any{
++		"ok":               true,
++		"enabled":          cfg.Danmaku,
++		"opacity":          cfg.DanmakuOpacity,
++		"overlayActive":    d.overlayCount.Load() > 0,
++		"extOverlayActive": d.extOverlayCount.Load() > 0,
++		"extEnabled":       extEn,
++		"extOpacity":       extOp,
++		"version":          desktopTitle + "+hub165",
++	})
++}
++
++func (d *desktop) stopExternalOverlay() {
++	d.extMu.Lock()
++	cancel := d.extCancel
++	d.extCancel = nil
++	d.extMu.Unlock()
++	if cancel != nil {
++		cancel()
++	}
++}
++
++func (d *desktop) serveExternalDanmakuSettings(w http.ResponseWriter, r *http.Request) {
++	w.Header().Set("Content-Type", "application/json")
++	if r.Header.Get("Origin") != "" {
++		http.Error(w, `{"ok":false,"error":"forbidden origin"}`, http.StatusForbidden)
++		return
++	}
++	d.extMu.Lock()
++	if d.extOpacity < 20 || d.extOpacity > 100 {
++		d.extOpacity = 85
++	}
++	if r.Method == http.MethodPost {
++		var req struct {
++			Enabled *bool `json:"enabled"`
++			Toggle  bool  `json:"toggle"`
++			Opacity *int  `json:"opacity"`
++			Stop    bool  `json:"stop"`
++		}
++		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
++			d.extMu.Unlock()
++			http.Error(w, `{"ok":false,"error":"invalid json"}`, http.StatusBadRequest)
++			return
++		}
++		if req.Stop {
++			cancel := d.extCancel
++			d.extCancel = nil
++			d.extMu.Unlock()
++			if cancel != nil {
++				cancel()
++			}
++			json.NewEncoder(w).Encode(map[string]any{"ok": true, "stopped": true})
++			return
++		}
++		if req.Toggle {
++			d.extEnabled = !d.extEnabled
++		} else if req.Enabled != nil {
++			d.extEnabled = *req.Enabled
++		}
++		if req.Opacity != nil {
++			op := *req.Opacity
++			if op < 20 {
++				op = 20
++			} else if op > 100 {
++				op = 100
++			}
++			d.extOpacity = op
++		}
++	}
++	en, op := d.extEnabled, d.extOpacity
++	d.extMu.Unlock()
++	json.NewEncoder(w).Encode(map[string]any{
++		"ok":               true,
++		"enabled":          en,
++		"opacity":          op,
++		"extOverlayActive": d.extOverlayCount.Load() > 0,
++	})
++}
++
++func (d *desktop) serveExternalDanmaku(w http.ResponseWriter, r *http.Request) {
++	w.Header().Set("Content-Type", "application/json")
++	if r.Header.Get("Origin") != "" {
++		http.Error(w, `{"ok":false,"error":"forbidden origin"}`, http.StatusForbidden)
++		return
++	}
++	var req struct {
++		Title     string  `json:"title"`
++		Width     int     `json:"width"`
++		Height    int     `json:"height"`
++		Area      int     `json:"area"`
++		FontScale float64 `json:"fontScale"`
++		Enabled   bool    `json:"enabled"`
++		Opacity   int     `json:"opacity"`
++		Items     []struct {
++			TimeMs int64  `json:"timeMs"`
++			Mode   int    `json:"mode"`
++			Color  uint32 `json:"color"`
++			Text   string `json:"text"`
++		} `json:"items"`
++	}
++	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
++		http.Error(w, `{"ok":false,"error":"invalid json"}`, http.StatusBadRequest)
++		return
++	}
++
++	// Cancel previous external overlay and any active Bili web overlay
++	d.stopExternalOverlay()
++	d.webMu.Lock()
++	if d.webCancel != nil {
++		d.webCancel()
++		d.webCancel = nil
++	}
++	d.webMu.Unlock()
++
++	if len(req.Items) == 0 {
++		json.NewEncoder(w).Encode(map[string]any{"ok": true, "count": 0})
++		return
++	}
++
++	segments := make(map[int][]bili.Danmaku)
++	const segDur = 6 * time.Minute
++	for _, it := range req.Items {
++		txt := strings.TrimSpace(it.Text)
++		if txt == "" {
++			continue
++		}
++		at := time.Duration(max(int64(0), it.TimeMs)) * time.Millisecond
++		mode := it.Mode
++		if mode == 0 {
++			mode = 1
++		}
++		color := it.Color
++		if color == 0 {
++			color = 0xffffff
++		}
++		idx := 1 + int(at/segDur)
++		segments[idx] = append(segments[idx], bili.Danmaku{
++			At:    at,
++			Mode:  mode,
++			Color: color,
++			Text:  txt,
++		})
++	}
++	for idx := range segments {
++		sort.Slice(segments[idx], func(i, j int) bool {
++			return segments[idx][i].At < segments[idx][j].At
++		})
++	}
++
++	op := req.Opacity
++	if op < 20 || op > 100 {
++		op = 85
++	}
++	area := req.Area
++	if area < 20 || area > 100 {
++		area = 50
++	}
++	fontScale := req.FontScale
++	if fontScale < 0.5 || fontScale > 2.0 {
++		fontScale = 1.0
++	}
++
++	extCtx, cancel := context.WithCancel(d.ctx)
++	d.extMu.Lock()
++	d.extCancel = cancel
++	d.extEnabled = req.Enabled
++	d.extOpacity = op
++	d.extMu.Unlock()
++
++	layout := danmaku.Layout{Area: area, FontScale: fontScale}
++	title := strings.TrimSpace(req.Title)
++	vw, vh := req.Width, req.Height
++
++	go func() {
++		defer cancel()
++		wait, stop := context.WithTimeout(extCtx, 20*time.Second)
++		defer stop()
++		window, err := potplayer.FindPlaybackWindow(wait, 0, title)
++		if err != nil {
++			window = potplayer.FindWindow()
++			if window == 0 {
++				return
++			}
++		}
++		d.extOverlayCount.Add(1)
++		defer d.extOverlayCount.Add(-1)
++		danmaku.Show(extCtx, window, title, vw, vh, layout,
++			func() (bool, int) {
++				d.extMu.Lock()
++				en, o := d.extEnabled, d.extOpacity
++				d.extMu.Unlock()
++				return en, o
++			},
++			func(_ context.Context, segment int) ([]bili.Danmaku, error) {
++				return segments[segment], nil
++			})
++	}()
++
++	json.NewEncoder(w).Encode(map[string]any{
++		"ok":    true,
++		"count": len(req.Items),
++	})
++}
++
+ func (d *desktop) overlay(ctx context.Context, client *bili.Client, m preparedMedia, w potplayer.Window, title string, block danmakuBlock, layout danmaku.Layout) {
++	d.stopExternalOverlay()
++	d.overlayCount.Add(1)
++	defer d.overlayCount.Add(-1)
+ 	danmaku.Show(ctx, w, title, m.Video.Width, m.Video.Height, layout,
+ 		func() (bool, int) {
+ 			cfg := d.settings()
+diff --git  'a/' + ($args[0].Groups[1].Value -replace '\\\\','/')   'b/' + ($args[0].Groups[1].Value -replace '\\\\','/') 
+index 4fa899e..d670388 100644
+---  'a/' + ($args[0].Groups[1].Value -replace '\\\\','/') 
++++  'b/' + ($args[0].Groups[1].Value -replace '\\\\','/') 
+@@ -54,6 +54,9 @@ var (
+ 	user             = windows.NewLazySystemDLL("user32.dll")
+ 	gdi              = windows.NewLazySystemDLL("gdi32.dll")
+ 	kernel           = windows.NewLazySystemDLL("kernel32.dll")
++	winmm            = windows.NewLazySystemDLL("winmm.dll")
++	timeBeginPeriod  = winmm.NewProc("timeBeginPeriod")
++	timeEndPeriod    = winmm.NewProc("timeEndPeriod")
+ 	getDC            = user.NewProc("GetDC")
+ 	releaseDC        = user.NewProc("ReleaseDC")
+ 	monitorFrom      = user.NewProc("MonitorFromWindow")
+@@ -484,6 +487,8 @@ func Show(ctx context.Context, player potplayer.Window, mediaTitle string, width
+ 	settings func() (enabled bool, opacity int), fetch func(context.Context, int) ([]bili.Danmaku, error)) {
+ 	ctx, cancel := context.WithCancel(ctx)
+ 	defer cancel()
++	timeBeginPeriod.Call(1)
++	defer timeEndPeriod.Call(1)
+ 	runtime.LockOSThread()
+ 	defer runtime.UnlockOSThread()
+ 	owner := uintptr(player)

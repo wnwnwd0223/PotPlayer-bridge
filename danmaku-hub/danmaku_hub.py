@@ -31,10 +31,33 @@ CACHE_DIR = os.path.join(BASE_DIR, "cache")
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 PANEL_PATH = os.path.join(BASE_DIR, "panel.html")
 
-POTPLAYER_EXE = r"E:\Moive\PotPlayer(new)\PotPlayer\PotPlayerMini64.exe"
+DEFAULT_POTPLAYER_EXE = r"E:\Moive\PotPlayer(new)\PotPlayer\PotPlayerMini64.exe"
 BILIBRIDGE_SETTINGS = os.path.join(
     os.environ.get("LOCALAPPDATA", ""), "BiliBridge", "settings.json"
 )
+
+
+def resolve_potplayer_exe():
+    env_p = os.environ.get("POTPLAYER_EXE", "").strip()
+    if env_p and os.path.exists(env_p):
+        return env_p
+    if os.path.exists(BILIBRIDGE_SETTINGS):
+        try:
+            with open(BILIBRIDGE_SETTINGS, "r", encoding="utf-8") as f:
+                p = str(json.load(f).get("playerPath") or "").strip()
+            if p and os.path.exists(p):
+                return p
+        except Exception:
+            pass
+    if os.path.exists(DEFAULT_POTPLAYER_EXE):
+        return DEFAULT_POTPLAYER_EXE
+    for cand in (
+        r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe",
+        r"D:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe",
+    ):
+        if os.path.exists(cand):
+            return cand
+    return DEFAULT_POTPLAYER_EXE
 BILIBRIDGE_ADDR = "127.0.0.1:17863"
 HUB_HOST = "127.0.0.1"
 HUB_PORT = 17864
@@ -388,9 +411,10 @@ def register_proxy_stream(urls, referer="https://www.douyin.com/", user_agent=""
 
 
 def launch_potplayer(url, referer="", seek_str="", title="", sub_path=""):
-    if not os.path.exists(POTPLAYER_EXE):
-        raise FileNotFoundError(f"找不到 PotPlayer: {POTPLAYER_EXE}")
-    args = [POTPLAYER_EXE, url]
+    pot_exe = resolve_potplayer_exe()
+    if not os.path.exists(pot_exe):
+        raise FileNotFoundError(f"找不到 PotPlayer: {pot_exe}")
+    args = [pot_exe, url]
     if referer:
         args.append(f"/referer={referer}")
     if seek_str:
@@ -402,7 +426,7 @@ def launch_potplayer(url, referer="", seek_str="", title="", sub_path=""):
     if sub_path and os.path.exists(sub_path):
         args.append(f"/sub={sub_path}")
     args.append("/current")
-    subprocess.Popen(args, cwd=os.path.dirname(POTPLAYER_EXE))
+    subprocess.Popen(args, cwd=os.path.dirname(pot_exe))
 
 
 class HubState:
