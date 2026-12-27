@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "抖音 → PotPlayer 一键播放",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "在网页版抖音一键调用本地 PotPlayer 播放当前视频并自动加载弹幕，零改动沿用本机补帧与渲染设置。",
   "icons": {
     "48": "icons/icon48.png",

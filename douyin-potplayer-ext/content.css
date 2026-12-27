@@ -1,37 +1,91 @@
 #dy2pot-bar {
   position: fixed;
-  top: 74px;
-  right: 22px;
+  top: 15px;
+  right: 360px;
   z-index: 2147483640;
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  pointer-events: auto;
+  transition: opacity 0.18s ease, transform 0.18s ease;
 }
 
 #dy2pot-btn,
 #dy2pot-panel-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 14px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 999px;
-  background: rgba(22, 24, 35, 0.78);
+  background: rgba(255, 255, 255, 0.08);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
-  color: #ffffff;
+  color: rgba(255, 255, 255, 0.92);
   font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
-  transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
   user-select: none;
 }
 
+#dy2pot-bar.dy2pot-in-header #dy2pot-btn,
+#dy2pot-bar.dy2pot-in-header #dy2pot-panel-btn {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: none;
+}
+
+#dy2pot-bar:not(.dy2pot-in-header) #dy2pot-btn,
+#dy2pot-bar:not(.dy2pot-in-header) #dy2pot-panel-btn {
+  background: rgba(22, 24, 35, 0.84);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+#dy2pot-bar.dy2pot-compact {
+  gap: 4px;
+}
+
+#dy2pot-bar.dy2pot-compact #dy2pot-btn,
+#dy2pot-bar.dy2pot-compact #dy2pot-panel-btn {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+#dy2pot-bar.dy2pot-mini {
+  gap: 4px;
+}
+
+#dy2pot-bar.dy2pot-mini #dy2pot-btn,
+#dy2pot-bar.dy2pot-mini #dy2pot-panel-btn {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  gap: 0;
+}
+
+#dy2pot-bar.dy2pot-mini .dy2pot-label {
+  display: none;
+}
+
+#dy2pot-bar.dy2pot-fs {
+  opacity: 0.22;
+}
+
+#dy2pot-bar.dy2pot-fs:hover {
+  opacity: 1;
+}
+
 #dy2pot-panel-btn {
-  padding: 7px 11px;
+  padding: 0 10px;
   font-size: 12px;
   color: #25f4ee;
 }
@@ -63,8 +117,8 @@
 
 #dy2pot-toast {
   position: fixed;
-  top: 120px;
-  right: 22px;
+  top: 62px;
+  right: 360px;
   z-index: 2147483645;
   max-width: 320px;
   padding: 9px 14px;
